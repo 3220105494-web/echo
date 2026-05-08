@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+venv/
+venv_tts/
+*.egg-info/
+
+# Node
+node_modules/
+server/node_modules/
+
+# User data (generated at runtime)
+exes/*/data/
+exes/*/versions/
+exes/*/knowledge/
+exes/*/avatar.*
+exes/*/SKILL.md
+!exes/example_xiaomei/
+
+# Runtime
+output/
+data/
+*.log
+/tmp/
+
+# OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# IDE
+.vscode/
+.idea/
+
+# Audio files
+*.wav
+*.mp3
+*.amr
+*.silk
+
+# Sensitive
+.env
+*.db
+chat_history.json

@@ -1,0 +1,16 @@
+{
+  "name": "echo-chat",
+  "version": "1.0.0",
+  "description": "Echo Chat - AI companion with voice cloning",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:server": "node server/chat-server.js"
+  },
+  "keywords": ["chat", "ai", "voice-clone", "electron"],
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^28.0.0",
+    "electron-builder": "^24.0.0"
+  }
+}
