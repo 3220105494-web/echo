@@ -4,6 +4,7 @@ __pycache__/
 *.so
 venv/
 venv_tts/
+.venv*/
 *.egg-info/
 
 # Node
@@ -17,10 +18,22 @@ exes/*/knowledge/
 exes/*/avatar.*
 exes/*/SKILL.md
 !exes/example_xiaomei/
+.claude/skills/echo/echoes/*
+!.claude/skills/echo/echoes/example_xiaomei/
+!.claude/skills/echo/echoes/example_xiaomei/**
+
+# Local Codex / Claude state
+.agents/
+.claude/logs/
+.claude/settings.json
+.claude/settings.local.json
 
 # Runtime
 output/
 data/
+.codex_tmp/
+release/
+logs/
 *.log
 /tmp/
 
@@ -40,7 +53,38 @@ Thumbs.db
 *.amr
 *.silk
 
+# Local research assets and private evidence
+private/
+assets/moeru-ai/
+assets/xiaogua-avatar.jpg
+assets/pets/
+docs/handoff/guabao-identity-evidence-*/
+docs/voice/cosyvoice-ab.md
+notes/
+更新/
+*.lnk
+
+# Local investigation and scratch tools
+.claude/skills/echo/tools/check_wechat_db.py
+.claude/skills/echo/tools/explore_wechat.py
+.claude/skills/echo/tools/fix_header.py
+.claude/skills/echo/tools/fix_html.py
+.claude/skills/echo/tools/query_xinfo.py
+.claude/skills/echo/tools/search_user_dir.py
+.claude/skills/echo/tools/search_yuuu.py
+.claude/skills/echo/tools/test_wcferry.py
+.claude/skills/echo/tools/tmp_find_xiaoyu.py
+.claude/skills/echo/tools/tool-WeChatMsg/
+.claude/skills/echo/tools/wechat-bridge.js
+.claude/skills/echo/tools/wechat_bridge.py
+/_test_main.js
+/test_e3.js
+/test_electron*.js
+/tmp_test*.js
+/server/echo-app.js
+
 # Sensitive
 .env
+.env.local
 *.db
 chat_history.json

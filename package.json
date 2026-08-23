@@ -1,16 +1,127 @@
 {
-  "name": "echo-chat",
+  "name": "lingxi",
   "version": "1.0.0",
-  "description": "Echo Chat - AI companion with voice cloning",
+  "description": "灵犀 - AI companion with voice cloning & desktop notifications",
   "main": "electron/main.js",
   "scripts": {
-    "start": "electron .",
-    "start:server": "node server/chat-server.js"
+    "postinstall": "electron-builder install-app-deps",
+    "start": "node scripts/electron-dev.js",
+    "start:server": "node scripts/run-electron-node.js server/chat-server.js",
+    "test:architecture": "node scripts/test-phase1-architecture.js",
+    "test:shadow-graph": "node scripts/run-electron-node.js scripts/test-shadow-reply-graph.js",
+    "test:reply-graph": "node scripts/run-electron-node.js scripts/test-main-reply-graph.js",
+    "test:reply-quality": "node scripts/test-reply-quality-policy.js",
+    "test:quality-fallback": "node scripts/test-quality-gate-fallback.js",
+    "test:guabao-memory-assets": "node scripts/test-guabao-memory-assets.js",
+    "shadow:report": "node scripts/shadow-graph-report.js",
+    "reply:report": "node scripts/reply-graph-report.js",
+    "test:voice": "node scripts/test-voice-message-regression.js",
+    "test:guabao-voice": "node scripts/test-guabao-voice-emotions.js",
+    "test:guabao-life": "node scripts/test-guabao-life-engine.js",
+    "test:human-lens": "node scripts/test-human-lens-harness.js",
+    "test:human-lens:graph": "node scripts/run-electron-node.js scripts/test-human-lens-reply-graph-capture.js",
+    "test:human-lens:locked": "node scripts/test-human-lens-locked-suite.js",
+    "test:human-lens:trace": "node scripts/test-human-lens-trace-capture.js",
+    "test:v03": "node scripts/run-electron-node.js scripts/test-v03-memory-quality-gate.js",
+    "test:v04": "node scripts/run-electron-node.js scripts/test-v04-airi-core-runtime.js",
+    "test:v05": "node scripts/run-electron-node.js scripts/test-v05-context-projection-compaction.js",
+    "test:v06": "node scripts/test-v06-voice-provider-runtime.js",
+    "test:v07": "node scripts/test-v07-electron-boundaries.js",
+    "test:v08": "node scripts/test-v08-chat-ui.js",
+    "test:v08:live": "electron scripts/test-v08-live-render.js",
+    "test:natural-flow": "node scripts/test-natural-conversation-flow.js",
+    "test:natural-flow:simulation": "node scripts/simulate-natural-conversation-flow.js",
+    "eval:human:smoke": "node scripts/human-lens-eval.js --mode report --input evaluation/human-lens/suites/harness-smoke-v1.json",
+    "eval:human:text": "node scripts/human-lens-eval.js --mode report",
+    "eval:human:gate": "node scripts/human-lens-eval.js --mode gate",
+    "eval:human:observed": "node scripts/human-lens-observed-baseline.js --mode report --slug guabao --limit 40",
+    "eval:human:production": "node scripts/human-lens-production-run.js",
+    "test:cosyvoice": "node scripts/test-cosyvoice-provider.js",
+    "test:voice-quality": "node scripts/test-voice-clone-quality-gate.js",
+    "test:voice-audio-quality": "node scripts/test-voice-audio-quality.js",
+    "test:realtime-voice": "node scripts/test-realtime-voice-policy.js",
+    "test:prosody-fingerprint": ".venv311\\Scripts\\python.exe scripts\\test-guabao-prosody-fingerprint-v2.py",
+    "test:prosody-e2e": "node scripts/test-guabao-prosody-e2e.js",
+    "voice:extract-breaths": ".venv311\\Scripts\\python.exe scripts\\extract-guabao-breath-candidates.py",
+    "voice:extract-backchannels": ".venv311\\Scripts\\python.exe scripts\\extract-guabao-backchannels.py",
+    "voice:audit-breaths": "node scripts/audit-guabao-breath-candidates.js",
+    "voice:transcribe-corpus": "node scripts/transcribe-guabao-voice-corpus.js",
+    "voice:readiness": "node scripts/voice-readiness-report.js",
+    "guabao:import": "node scripts/import-guabao-materials.js",
+    "guabao:fingerprint": "node scripts/build-guabao-language-fingerprint.js",
+    "electron": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win --x64",
+    "dist:dir": "electron-builder --win --x64 --dir"
   },
-  "keywords": ["chat", "ai", "voice-clone", "electron"],
+  "build": {
+    "appId": "com.lingxi.chat",
+    "productName": "灵犀",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "assets/**/*",
+      ".claude/skills/echo/**/*",
+      "!.claude/skills/echo/echoes/**/*",
+      ".claude/skills/echo/echoes/example_xiaomei/**/*",
+      "!assets/moeru-ai/**/*",
+      "!assets/pets/**/*",
+      "!assets/xiaogua-avatar.jpg",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".claude/skills/echo/echoes/example_xiaomei",
+        "to": "echoes/example_xiaomei"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/lingxi-logo.ico",
+      "forceCodeSigning": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "灵犀",
+      "installerIcon": "assets/lingxi-logo.ico",
+      "uninstallDisplayName": "灵犀",
+      "warningsAsErrors": false
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "assets/lingxi-logo.png"
+    }
+  },
+  "keywords": [
+    "chat",
+    "ai",
+    "voice-clone",
+    "electron",
+    "desktop"
+  ],
   "license": "MIT",
   "devDependencies": {
-    "electron": "^28.0.0",
-    "electron-builder": "^24.0.0"
+    "electron": "^28.3.3",
+    "electron-builder": "^26.8.1"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^1.4.8",
+    "@langchain/langgraph-checkpoint-sqlite": "^1.0.3",
+    "pinyin-pro": "^3.29.3",
+    "zod": "^4.4.3"
   }
 }

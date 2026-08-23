@@ -1,6 +1,10 @@
 <div align="center">
 
-# Echo
+# 灵犀
+
+**V1.0.0** · 2026-08-23
+
+架构迁移、质量目标和后续优化规则见 [灵犀架构现代化工作规范](docs/architecture/modernization-workplan.md)。
 
 > 把聊天记录蒸馏成 AI 人格——她会用她的语气说话，记得你们的事，连声音都一样。
 
@@ -14,7 +18,7 @@
 
 ## 这是什么
 
-Echo 把一段关系的数字痕迹——微信聊天记录、照片、社交媒体——**蒸馏成一个会说话、有记忆、带性格的 AI 人格**。
+灵犀把一段关系的数字痕迹——微信聊天记录、照片、社交媒体——**蒸馏成一个会说话、有记忆、带性格的 AI 人格**。
 
 跟普通的角色扮演完全不同。她不只是一个 prompt，她有五层人格结构（从核心性格到表达风格到吵架模式），有从聊天记录里提取的共同记忆（第一次约会在哪、她喜欢吃火锅但不想吃面），有情绪惯性和身体状态（开心时回得快、午睡时回得慢、生气了要哄 3 轮才好）。
 
@@ -26,7 +30,7 @@ Echo 把一段关系的数字痕迹——微信聊天记录、照片、社交媒
 
 ### 🎤 语音克隆 + 情绪语调
 
-上传几段她的音频，Echo 用 Qwen3-TTS 提取声纹嵌入，合成时不仅克隆音色，还根据消息内容自动调整情绪语调：
+上传几段她的音频，灵犀用 Qwen3-TTS 提取声纹嵌入，合成时不仅克隆音色，还根据消息内容自动调整情绪语调：
 
 | 情绪 | 效果 |
 |------|------|
@@ -39,7 +43,7 @@ Echo 把一段关系的数字痕迹——微信聊天记录、照片、社交媒
 
 ### 💻 桌面聊天应用
 
-Electron 打包的微信风格聊天界面，不是命令行工具。
+Electron 打包的微信风格桌面聊天界面。
 
 - 多角色切换，聊天记录隔离
 - 语音消息：按住说话，松开发送，支持转文字
@@ -96,12 +100,13 @@ Electron 打包的微信风格聊天界面，不是命令行工具。
 git clone https://github.com/3220105494-web/echo.git
 cd echo
 npm install
+# 复制 .env.example 为 .env.local，并填写 DEEPSEEK_API_KEY
 # 语音克隆（可选，~3GB）
 pip install git+https://github.com/QwenLM/Qwen3-TTS.git
 pip install openai-whisper edge-tts soundfile torch
 ```
 
-双击 `启动.bat`，浏览器自动打开 http://localhost:3456。
+双击 `启动.bat`，浏览器自动打开 http://localhost:3466。
 
 Claude Code 用户输入 `/echo` 进入创建向导。
 
@@ -142,3 +147,8 @@ Claude Code 用户输入 `/echo` 进入创建向导。
 ## License
 
 MIT
+
+## 版本
+
+- [V1.0.0 发布说明](docs/handoff/v1.0.0-release-notes.md)
+- [变更日志](CHANGELOG.md)

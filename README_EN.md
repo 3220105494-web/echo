@@ -1,6 +1,8 @@
 <div align="center">
 
-# Echo
+# Lingxi
+
+**V1.0.0** · 2026-08-23
 
 > 把聊天记录蒸馏成 AI 人格 — 用她的语气说话、记得你们的事、连声音都一样。
 
@@ -15,7 +17,7 @@
 ## 这是什么
 
 导入聊天记录，生成一个**像某人一样说话的 AI**。  
-不是简单的角色扮演 — 她记得你们的事、有自己的性格和语气、还能用她的声音说话。
+角色会记得你们的事，保留自己的性格和语气，还能用她的声音说话。
 
 Vibe coding 的产物。前后写了两个多月，从聊天解析到语音克隆，从 Electron 客户端到实时对话，一点点搭起来的。
 
@@ -46,7 +48,7 @@ pip install openai-whisper edge-tts soundfile torch torchaudio
 
 # 启动聊天服务
 node server/chat-server.js
-# 浏览器打开 http://localhost:3456
+# 浏览器打开 http://localhost:3466
 ```
 
 Claude Code 用户：
