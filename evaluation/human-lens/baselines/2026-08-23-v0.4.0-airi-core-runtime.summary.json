@@ -1,0 +1,18 @@
+{
+  "version": "v0.4.0",
+  "date": "2026-08-23",
+  "baseline": "v0.3.0",
+  "upstream": {
+    "project": "Project AIRI",
+    "version": "0.11.3",
+    "license": "MIT"
+  },
+  "scope": ["context_registry", "session_port", "foreground_stream_port", "message_projection", "reply_graph_adapter"],
+  "verification": {
+    "two_session_isolation": "pass",
+    "context_snapshot_isolation": "pass",
+    "reply_graph_public_entry": "pass",
+    "existing_reply_graph_75_cases": "pass"
+  },
+  "production_delivery_changed": false
+}

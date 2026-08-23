@@ -1,0 +1,50 @@
+{
+  "baselineId": "guabao-observed-v0.2.0",
+  "source": "chat_trace_observation",
+  "character": "guabao",
+  "graphVersionRange": ["reply-v1.1", "reply-v1.2"],
+  "observedAt": {
+    "from": "2026-08-04T02:57:22.522Z",
+    "to": "2026-08-21T11:14:21.722Z"
+  },
+  "generatedAt": "2026-08-22T19:08:24.391Z",
+  "pairedCases": 25,
+  "requestedLimit": 40,
+  "summary": {
+    "passedCases": 24,
+    "failedCases": 1,
+    "criticalIssues": 1,
+    "majorIssues": 1,
+    "deterministicScore": 55,
+    "manualReviewCount": 25
+  },
+  "issues": [
+    {
+      "code": "memory_grounding_failure",
+      "severity": "critical",
+      "layer": "memory",
+      "count": 1
+    },
+    {
+      "code": "near_duplicate_reply",
+      "severity": "major",
+      "layer": "style",
+      "count": 1
+    }
+  ],
+  "diagnosis": {
+    "cause": "非回忆型食物话题检索到了称呼记忆卡；重写后仍未满足该卡的必需事实，并产生近期近似复读。",
+    "targetLayers": ["memory_retrieval_plan", "memory_card_relevance", "rewrite_quality_gate"],
+    "forbiddenFix": "不得为该用户原句或该请求 ID 添加专用回复。"
+  },
+  "artifacts": {
+    "reportPath": ".codex_tmp/human-lens-reports/guabao-observed-reply-graph-2026-08-22T19-08-24-391Z.json",
+    "reportSha256": "50B2D527B5A5243F3E8ED32B48E52AA1B37830457602C3912A2A664612E7CB91",
+    "traceSha256": "F8579B71A6FAE17144F8FAC7A00C5C2E2BAFE94E93790D39A1DA8D1DACB3549C"
+  },
+  "privacy": {
+    "rawRepliesPersisted": false,
+    "rawUserMessagesPersisted": false,
+    "externalJudgeCalled": false
+  }
+}

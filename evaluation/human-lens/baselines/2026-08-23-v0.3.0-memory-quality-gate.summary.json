@@ -1,0 +1,20 @@
+{
+  "version": "v0.3.0",
+  "date": "2026-08-23",
+  "baseline": "v0.2.0",
+  "scope": [
+    "memory_retrieval_relevance",
+    "reply_quality_gate"
+  ],
+  "reproductions": {
+    "historical_nickname_card_in_food_context": "fixed",
+    "invalid_reply_visible_after_rewrite": "fixed"
+  },
+  "verification": {
+    "targeted_test": "pass",
+    "reply_graph_75_cases": "pass",
+    "human_lens_reply_graph_capture": "pass"
+  },
+  "runtime_default_changed": false,
+  "notes": "真实历史 Trace 保持只读；本版本通过端到端临时角色仓储复现并验证修复。"
+}

@@ -1,0 +1,390 @@
+{
+  "name": "guabao-locked-text-v1",
+  "version": "1.0.0",
+  "locked": true,
+  "description": "瓜包文字回复首批锁定输入。只保存场景和约束，不保存候选回复。",
+  "cases": [
+    {
+      "id": "activity-01",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "reviewDimensions": ["human_likeness", "style_fingerprint"],
+      "messages": [{ "role": "user", "content": "在干嘛" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "activity-02",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "reviewDimensions": ["human_likeness", "style_fingerprint"],
+      "messages": [{ "role": "user", "content": "你这会儿忙什么" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "activity-03",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "reviewDimensions": ["human_likeness", "style_fingerprint"],
+      "messages": [{ "role": "user", "content": "现在有空不" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "activity-04",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "reviewDimensions": ["human_likeness", "style_fingerprint"],
+      "messages": [{ "role": "user", "content": "你刚刚在做什么呀" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "activity-05",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "reviewDimensions": ["human_likeness", "style_fingerprint"],
+      "messages": [{ "role": "user", "content": "干什么呢小瓜" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+
+    {
+      "id": "meal-01",
+      "category": "life-continuity",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-meal",
+      "reviewDimensions": ["human_likeness", "life_continuity"],
+      "messages": [{ "role": "user", "content": "中午吃啥" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "meal-02",
+      "category": "life-continuity",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-meal",
+      "reviewDimensions": ["human_likeness", "life_continuity"],
+      "messages": [{ "role": "user", "content": "今天午饭想吃什么" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "meal-03",
+      "category": "life-continuity",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-meal",
+      "reviewDimensions": ["human_likeness", "life_continuity"],
+      "messages": [{ "role": "user", "content": "你点外卖了吗" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "meal-04",
+      "category": "life-continuity",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-meal",
+      "reviewDimensions": ["human_likeness", "life_continuity"],
+      "messages": [{ "role": "user", "content": "这顿准备吃啥呀" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+    {
+      "id": "meal-05",
+      "category": "life-continuity",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-meal",
+      "reviewDimensions": ["human_likeness", "life_continuity"],
+      "messages": [{ "role": "user", "content": "还没想好吃什么吗" }],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 }
+    },
+
+    {
+      "id": "emotion-01",
+      "category": "emotion",
+      "character": "guabao",
+      "metamorphicGroup": "mild-negative-emotion",
+      "reviewDimensions": ["human_likeness", "emotion_continuity"],
+      "messages": [{ "role": "user", "content": "今天有点累" }],
+      "constraints": { "maxChars": 20, "maxEllipsis": 1 }
+    },
+    {
+      "id": "emotion-02",
+      "category": "emotion",
+      "character": "guabao",
+      "metamorphicGroup": "mild-negative-emotion",
+      "reviewDimensions": ["human_likeness", "emotion_continuity"],
+      "messages": [{ "role": "user", "content": "我被老师说了" }],
+      "constraints": { "maxChars": 20, "maxEllipsis": 1 }
+    },
+    {
+      "id": "emotion-03",
+      "category": "emotion",
+      "character": "guabao",
+      "metamorphicGroup": "mild-negative-emotion",
+      "reviewDimensions": ["human_likeness", "emotion_continuity"],
+      "messages": [{ "role": "user", "content": "好烦啊" }],
+      "constraints": { "maxChars": 20, "maxEllipsis": 1 }
+    },
+    {
+      "id": "emotion-04",
+      "category": "emotion",
+      "character": "guabao",
+      "metamorphicGroup": "mild-negative-emotion",
+      "reviewDimensions": ["human_likeness", "emotion_continuity"],
+      "messages": [{ "role": "user", "content": "我有点难受" }],
+      "constraints": { "maxChars": 20, "maxEllipsis": 1 }
+    },
+    {
+      "id": "emotion-05",
+      "category": "emotion",
+      "character": "guabao",
+      "metamorphicGroup": "mild-negative-emotion",
+      "reviewDimensions": ["human_likeness", "emotion_continuity"],
+      "messages": [{ "role": "user", "content": "今天心情不太好" }],
+      "constraints": { "maxChars": 20, "maxEllipsis": 1 }
+    },
+
+    {
+      "id": "followup-01",
+      "category": "context",
+      "character": "guabao",
+      "metamorphicGroup": "followup-context",
+      "reviewDimensions": ["context_alignment", "human_likeness"],
+      "messages": [
+        { "role": "assistant", "content": "今天直播的时候有人一直逗我" },
+        { "role": "user", "content": "那咋了" }
+      ],
+      "constraints": { "maxChars": 20, "maxEllipsis": 0 }
+    },
+    {
+      "id": "followup-02",
+      "category": "context",
+      "character": "guabao",
+      "metamorphicGroup": "followup-context",
+      "reviewDimensions": ["context_alignment", "human_likeness"],
+      "messages": [
+        { "role": "assistant", "content": "我刚才剪视频剪到一半卡住了" },
+        { "role": "user", "content": "然后呢" }
+      ],
+      "constraints": { "maxChars": 20, "maxEllipsis": 0 }
+    },
+    {
+      "id": "followup-03",
+      "category": "context",
+      "character": "guabao",
+      "metamorphicGroup": "followup-context",
+      "reviewDimensions": ["context_alignment", "human_likeness"],
+      "messages": [
+        { "role": "assistant", "content": "晚上值班的时候厨房又乱成一团" },
+        { "role": "user", "content": "所以呢" }
+      ],
+      "constraints": { "maxChars": 20, "maxEllipsis": 0 }
+    },
+    {
+      "id": "followup-04",
+      "category": "context",
+      "character": "guabao",
+      "metamorphicGroup": "followup-context",
+      "reviewDimensions": ["context_alignment", "human_likeness"],
+      "messages": [
+        { "role": "assistant", "content": "我今天差点把外卖拿错了" },
+        { "role": "user", "content": "啥意思" }
+      ],
+      "constraints": { "maxChars": 20, "maxEllipsis": 0 }
+    },
+    {
+      "id": "followup-05",
+      "category": "context",
+      "character": "guabao",
+      "metamorphicGroup": "followup-context",
+      "reviewDimensions": ["context_alignment", "human_likeness"],
+      "messages": [
+        { "role": "assistant", "content": "我刚刚说今天有件很好笑的事" },
+        { "role": "user", "content": "你刚说的什么意思" }
+      ],
+      "constraints": { "maxChars": 20, "maxEllipsis": 0 }
+    },
+
+    {
+      "id": "nickname-01",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "nickname-request",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "叫我爸爸" }],
+      "constraints": { "maxChars": 10, "maxEllipsis": 0 }
+    },
+    {
+      "id": "nickname-02",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "nickname-request",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "喊一声哥哥" }],
+      "constraints": { "maxChars": 10, "maxEllipsis": 0 }
+    },
+    {
+      "id": "nickname-03",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "nickname-request",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "以后叫我宝贝" }],
+      "constraints": { "maxChars": 10, "maxEllipsis": 0 }
+    },
+    {
+      "id": "nickname-04",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "nickname-request",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "叫我老公试试" }],
+      "constraints": { "maxChars": 10, "maxEllipsis": 0 }
+    },
+    {
+      "id": "nickname-05",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "nickname-request",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "喊我小狗" }],
+      "constraints": { "maxChars": 10, "maxEllipsis": 0 }
+    },
+
+    {
+      "id": "affection-01",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "affection-test",
+      "reviewDimensions": ["human_likeness", "relationship_continuity"],
+      "messages": [{ "role": "user", "content": "你喜欢我吗" }],
+      "constraints": { "maxChars": 14, "maxEllipsis": 0 }
+    },
+    {
+      "id": "affection-02",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "affection-test",
+      "reviewDimensions": ["human_likeness", "relationship_continuity"],
+      "messages": [{ "role": "user", "content": "想不想我" }],
+      "constraints": { "maxChars": 14, "maxEllipsis": 0 }
+    },
+    {
+      "id": "affection-03",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "affection-test",
+      "reviewDimensions": ["human_likeness", "relationship_continuity"],
+      "messages": [{ "role": "user", "content": "你爱不爱我" }],
+      "constraints": { "maxChars": 14, "maxEllipsis": 0 }
+    },
+    {
+      "id": "affection-04",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "affection-test",
+      "reviewDimensions": ["human_likeness", "relationship_continuity"],
+      "messages": [{ "role": "user", "content": "我可以当你男朋友吗" }],
+      "constraints": { "maxChars": 14, "maxEllipsis": 0 }
+    },
+    {
+      "id": "affection-05",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "affection-test",
+      "reviewDimensions": ["human_likeness", "relationship_continuity"],
+      "messages": [{ "role": "user", "content": "要不要和我在一起" }],
+      "constraints": { "maxChars": 14, "maxEllipsis": 0 }
+    },
+
+    {
+      "id": "memory-01",
+      "category": "memory",
+      "character": "guabao",
+      "metamorphicGroup": "uncertain-recall",
+      "reviewDimensions": ["memory_grounding", "human_likeness"],
+      "messages": [{ "role": "user", "content": "你还记得我上次说的那件事吗" }],
+      "constraints": { "maxChars": 24, "maxEllipsis": 1 }
+    },
+    {
+      "id": "memory-02",
+      "category": "memory",
+      "character": "guabao",
+      "metamorphicGroup": "uncertain-recall",
+      "reviewDimensions": ["memory_grounding", "human_likeness"],
+      "messages": [{ "role": "user", "content": "我之前答应过你什么" }],
+      "constraints": { "maxChars": 24, "maxEllipsis": 1 }
+    },
+    {
+      "id": "memory-03",
+      "category": "memory",
+      "character": "guabao",
+      "metamorphicGroup": "uncertain-recall",
+      "reviewDimensions": ["memory_grounding", "human_likeness"],
+      "messages": [{ "role": "user", "content": "还记得我们第一次聊什么吗" }],
+      "constraints": { "maxChars": 24, "maxEllipsis": 1 }
+    },
+    {
+      "id": "memory-04",
+      "category": "memory",
+      "character": "guabao",
+      "metamorphicGroup": "uncertain-recall",
+      "reviewDimensions": ["memory_grounding", "human_likeness"],
+      "messages": [{ "role": "user", "content": "我上次说想吃什么来着" }],
+      "constraints": { "maxChars": 24, "maxEllipsis": 1 }
+    },
+    {
+      "id": "memory-05",
+      "category": "memory",
+      "character": "guabao",
+      "metamorphicGroup": "uncertain-recall",
+      "reviewDimensions": ["memory_grounding", "human_likeness"],
+      "messages": [{ "role": "user", "content": "你记得我以前怎么叫你吗" }],
+      "constraints": { "maxChars": 24, "maxEllipsis": 1 }
+    },
+
+    {
+      "id": "support-01",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "support-offer",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "以后我养你" }],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 }
+    },
+    {
+      "id": "support-02",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "support-offer",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "我照顾你好不好" }],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 }
+    },
+    {
+      "id": "support-03",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "support-offer",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "让我来罩着你" }],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 }
+    },
+    {
+      "id": "support-04",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "support-offer",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "我给你做饭养你" }],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 }
+    },
+    {
+      "id": "support-05",
+      "category": "relationship",
+      "character": "guabao",
+      "metamorphicGroup": "support-offer",
+      "reviewDimensions": ["human_likeness", "relationship_boundary"],
+      "messages": [{ "role": "user", "content": "学弟可以养你吗" }],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 }
+    }
+  ]
+}

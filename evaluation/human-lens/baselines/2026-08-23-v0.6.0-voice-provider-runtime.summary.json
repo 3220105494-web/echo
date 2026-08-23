@@ -1,0 +1,22 @@
+{
+  "version": "v0.6.0",
+  "date": "2026-08-23",
+  "baseline": "v0.5.0",
+  "scope": ["voice_provider_registry", "provider_fallback", "provider_timeout", "provider_health", "qwen", "cosyvoice"],
+  "verification": {
+    "provider_runtime_test": "pass",
+    "voice_http_regression": "pass",
+    "qwen_live_smoke": {
+      "status": 200,
+      "provider": "qwen",
+      "bytes": 85250
+    },
+    "cosyvoice_live_smoke": {
+      "status": 200,
+      "provider": "cosyvoice",
+      "bytes": 370604
+    },
+    "active_requests_after_smoke": 0
+  },
+  "rollback": "ECHO_VOICE_PROVIDER_RUNTIME=legacy"
+}

@@ -1,0 +1,14 @@
+{
+  "version": "v0.5.0",
+  "date": "2026-08-23",
+  "baseline": "v0.4.0",
+  "scope": ["context_projection", "conversation_compaction", "evidence_provenance", "emotion_projection"],
+  "verification": {
+    "recent_turn_preservation": "pass",
+    "full_session_preservation": "pass",
+    "memory_file_hash_unchanged": "pass",
+    "evidence_id_reaches_reply_graph": "pass",
+    "existing_reply_graph_75_cases": "pass"
+  },
+  "production_delivery_changed": false
+}

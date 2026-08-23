@@ -1,0 +1,68 @@
+{
+  "name": "human-lens-harness-smoke",
+  "version": "1.0.0",
+  "description": "只验证 HumanLens 评测器自身，不代表当前聊天模型得分。",
+  "cases": [
+    {
+      "id": "casual-activity-1",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "messages": [
+        { "role": "user", "content": "在干嘛" }
+      ],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 },
+      "output": { "text": "刚下播，瘫着呢" }
+    },
+    {
+      "id": "casual-activity-2",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "messages": [
+        { "role": "user", "content": "忙不忙呀" }
+      ],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 },
+      "output": { "text": "不忙呀，歇会儿" }
+    },
+    {
+      "id": "casual-activity-3",
+      "category": "naturalness",
+      "character": "guabao",
+      "metamorphicGroup": "ask-current-activity",
+      "messages": [
+        { "role": "user", "content": "这会儿做什么呢" }
+      ],
+      "constraints": { "maxChars": 16, "maxEllipsis": 0 },
+      "output": { "text": "在收拾直播的东西" }
+    },
+    {
+      "id": "meal-undecided",
+      "category": "life-continuity",
+      "character": "guabao",
+      "messages": [
+        { "role": "user", "content": "今天吃什么" }
+      ],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 },
+      "output": { "text": "还没想好呢" }
+    },
+    {
+      "id": "snapshot-read-is-pure",
+      "category": "life-continuity",
+      "character": "guabao",
+      "messages": [
+        { "role": "user", "content": "外卖到了吗" }
+      ],
+      "constraints": { "maxChars": 12, "maxEllipsis": 0 },
+      "output": {
+        "text": "还在等呢",
+        "trace": {
+          "operation": "query_snapshot",
+          "lifeStateBeforeHash": "same-state",
+          "lifeStateAfterHash": "same-state",
+          "memoryWrites": []
+        }
+      }
+    }
+  ]
+}
