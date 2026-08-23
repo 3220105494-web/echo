@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>瓜包桌宠</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #3d3150;
+      --muted: #8f809d;
+      --paper: rgba(255, 252, 255, .96);
+      --line: rgba(115, 89, 138, .16);
+      --pink: #ff8fba;
+      --violet: #9f79e8;
+      --green: #4fc79b;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: transparent;
+      user-select: none;
+      font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    }
+
+    button, input { font: inherit; }
+    button { -webkit-app-region: no-drag; }
+
+    .pet-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .chat-card {
+      position: absolute;
+      z-index: 20;
+      left: 3px;
+      bottom: 128px;
+      width: calc(100% - 6px);
+      height: 72px;
+      padding: 7px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--paper);
+      box-shadow: 0 12px 34px rgba(54, 35, 76, .18);
+      backdrop-filter: blur(18px);
+      opacity: 0;
+      transform: translateY(5px) scale(.97);
+      pointer-events: none;
+      transition: opacity .2s ease, transform .2s ease;
+    }
+
+    .chat-card.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .chat-head {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+    }
+
+    .chat-title {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      flex-direction: column;
+      line-height: 1.05;
+    }
+
+    .chat-title b { color: var(--ink); font-size: 12px; }
+    .chat-title span { display: none; }
+
+    .round-btn {
+      display: grid;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      place-items: center;
+      border: 0;
+      border-radius: 50%;
+      color: #6d5b7d;
+      background: rgba(118, 91, 147, .08);
+      cursor: pointer;
+    }
+
+    .round-btn.call { color: white; background: var(--green); }
+    .round-btn:hover { transform: translateY(-1px); filter: brightness(1.03); }
+
+    .messages {
+      display: none;
+    }
+
+    .messages::-webkit-scrollbar { display: none; }
+    .msg {
+      width: fit-content;
+      max-width: 90%;
+      margin: 4px 0;
+      padding: 6px 9px;
+      border-radius: 12px;
+      color: var(--ink);
+      background: rgba(123, 98, 153, .08);
+      font-size: 11px;
+      line-height: 1.35;
+      user-select: text;
+    }
+    .msg.user {
+      margin-left: auto;
+      color: white;
+      background: linear-gradient(135deg, var(--pink), var(--violet));
+    }
+    .msg.system { color: #9a6472; background: rgba(255, 143, 186, .12); }
+
+    .composer {
+      display: flex;
+      gap: 4px;
+      height: 27px;
+      margin-top: 7px;
+    }
+    .composer input {
+      min-width: 0;
+      flex: 1;
+      padding: 0 8px;
+      border: 1px solid var(--line);
+      outline: none;
+      border-radius: 13px;
+      font-size: 11px;
+      color: var(--ink);
+      background: rgba(255, 255, 255, .88);
+      user-select: text;
+    }
+    .composer input:focus { border-color: rgba(159, 121, 232, .45); }
+    .send-btn {
+      width: 30px;
+      border: 0;
+      border-radius: 13px;
+      font-size: 11px;
+      color: white;
+      background: linear-gradient(135deg, var(--pink), var(--violet));
+      cursor: pointer;
+    }
+
+    .thought {
+      position: absolute;
+      z-index: 12;
+      left: 50%;
+      bottom: 128px;
+      max-width: 174px;
+      padding: 6px 9px;
+      border: 1px solid var(--line);
+      border-radius: 15px 15px 15px 5px;
+      color: var(--ink);
+      background: var(--paper);
+      box-shadow: 0 8px 24px rgba(54, 35, 76, .14);
+      font-size: 11px;
+      line-height: 1.4;
+      opacity: 0;
+      transform: translate(-50%, 8px) scale(.96);
+      pointer-events: none;
+      transition: opacity .18s ease, transform .18s ease;
+    }
+    .thought.show {
+      opacity: 1;
+      transform: translate(-50%, 0) scale(1);
+    }
+    .chat-card.open ~ .thought { opacity: 0; }
+
+    .stage {
+      position: absolute;
+      z-index: 5;
+      left: 12px;
+      right: 12px;
+      bottom: 4px;
+      height: 135px;
+      cursor: grab;
+      -webkit-app-region: no-drag;
+    }
+    .stage.dragging { cursor: grabbing; }
+
+    .sprite-canvas {
+      position: absolute;
+      left: 50%;
+      bottom: 0;
+      width: 120px;
+      height: 130px;
+      transform: translateX(-50%);
+      transform-origin: 50% 92%;
+      filter: drop-shadow(0 10px 14px rgba(49, 43, 104, .2));
+      image-rendering: auto;
+      pointer-events: none;
+    }
+
+    .quick-actions {
+      position: absolute;
+      z-index: 14;
+      right: 3px;
+      bottom: 5px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      opacity: 0;
+      transform: translateX(5px);
+      transition: opacity .18s ease, transform .18s ease;
+    }
+    .pet-shell:hover .quick-actions,
+    .quick-actions:focus-within {
+      opacity: 1;
+      transform: translateX(0);
+    }
+
+    .quick-actions .round-btn {
+      color: white;
+      background: rgba(86, 66, 108, .76);
+      box-shadow: 0 5px 15px rgba(43, 29, 58, .16);
+    }
+    .quick-actions .round-btn.call { background: var(--green); }
+
+    .load-error {
+      position: absolute;
+      inset: auto 8px 8px;
+      z-index: 30;
+      display: none;
+      padding: 10px;
+      border-radius: 14px;
+      color: #8b4459;
+      background: rgba(255, 244, 248, .96);
+      text-align: center;
+      font-size: 12px;
+    }
+    .load-error.show { display: block; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .chat-card, .thought, .quick-actions { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="pet-shell" id="petShell">
+    <section class="chat-card" id="chatCard" aria-label="瓜包桌宠聊天">
+      <header class="chat-head">
+        <div class="chat-title">
+          <b>瓜包</b>
+          <span id="petStatus">安静陪伴中</span>
+        </div>
+        <button class="round-btn" id="voiceBtn" title="切换声音">静</button>
+        <button class="round-btn call" id="callBtn" title="语音通话">☎</button>
+        <button class="round-btn" id="openChatBtn" title="打开完整聊天">↗</button>
+        <button class="round-btn" id="closeBtn" title="收起">×</button>
+      </header>
+      <div class="messages" id="messages"></div>
+      <form class="composer" id="composer">
+        <input id="input" autocomplete="off" maxlength="120" placeholder="和瓜包说句话">
+        <button class="send-btn" type="submit">发</button>
+      </form>
+    </section>
+
+    <div class="thought" id="thought" role="status"></div>
+
+    <div class="stage" id="stage" aria-label="瓜包动画桌宠">
+      <canvas class="sprite-canvas" id="petCanvas" width="192" height="208"></canvas>
+    </div>
+
+    <nav class="quick-actions" aria-label="桌宠快捷操作">
+      <button class="round-btn" id="quickChat" title="小框聊天">聊</button>
+      <button class="round-btn call" id="quickCall" title="语音通话">☎</button>
+    </nav>
+
+    <div class="load-error" id="loadError">瓜包动画没有加载成功，请重新启动灵犀。</div>
+  </main>
+
+  <script>
+    const CHARACTER = 'xiaoyu';
+    const ATLAS_URL = '../assets/pets/gua-bao/spritesheet.webp';
+    const CELL_WIDTH = 192;
+    const CELL_HEIGHT = 208;
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const ANIMATIONS = {
+      idle: {
+        row: 0,
+        frames: [0, 1, 2, 3, 4, 5],
+        durations: [280, 110, 110, 140, 140, 320],
+        loop: true
+      },
+      walkRight: {
+        row: 1,
+        frames: [0, 1, 2, 3, 4, 5, 6, 7],
+        durations: [120, 120, 120, 120, 120, 120, 120, 220],
+        loop: false
+      },
+      walkLeft: {
+        row: 2,
+        frames: [0, 1, 2, 3, 4, 5, 6, 7],
+        durations: [120, 120, 120, 120, 120, 120, 120, 220],
+        loop: false
+      },
+      wave: {
+        row: 3,
+        frames: [0, 1, 2, 3],
+        durations: [140, 140, 140, 280],
+        loop: false
+      },
+      jump: {
+        row: 4,
+        frames: [0, 1, 2, 3, 4],
+        durations: [140, 140, 140, 140, 280],
+        loop: false
+      },
+      failed: {
+        row: 5,
+        frames: [0, 1, 2, 3, 4, 5, 6, 7],
+        durations: [180, 180, 180, 180, 180, 180, 180, 360],
+        loop: true
+      },
+      waiting: {
+        row: 6,
+        frames: [0, 1, 2, 3, 4, 5],
+        durations: [180, 180, 180, 180, 180, 320],
+        loop: true
+      },
+      working: {
+        row: 7,
+        frames: [0, 1, 2, 3, 4, 5],
+        durations: [120, 120, 120, 120, 120, 220],
+        loop: true
+      },
+      review: {
+        row: 8,
+        frames: [0, 1, 2, 3, 4, 5],
+        durations: [170, 170, 170, 170, 170, 300],
+        loop: true
+      }
+    };
+
+    const stateLines = {
+      idle: ['我在这儿。', '瓜包安静陪着你。', '需要我就点一下。'],
+      listening: ['我在听，你慢慢说。'],
+      thinking: ['我认真想一下。'],
+      speaking: ['我来告诉你。'],
+      calling: ['通话中，我靠近一点。'],
+      happy: ['嘿嘿，开心。'],
+      sad: ['有点难过，抱一下。'],
+      worried: ['我有点担心你。'],
+      moved: ['我有点感动。'],
+      shy: ['你别这样看我嘛。'],
+      coquettish: ['陪我一下嘛。'],
+      angry: ['哼，我有点不开心。'],
+      sleeping: ['我安静休息一下。'],
+      offline: ['我好像连不上了。']
+    };
+
+    const statusText = {
+      idle: '安静陪伴中',
+      listening: '正在听你说',
+      thinking: '正在认真想',
+      speaking: '正在回答',
+      calling: '语音通话中',
+      happy: '心情很好',
+      sad: '有点委屈',
+      worried: '有点担心',
+      moved: '被你感动',
+      shy: '有点害羞',
+      coquettish: '想黏着你',
+      angry: '有点生气',
+      sleeping: '安静休息中',
+      offline: '连接异常'
+    };
+
+    const moodToState = {
+      happy: 'happy',
+      excited: 'happy',
+      sad: 'sad',
+      worried: 'worried',
+      shy: 'shy',
+      coquettish: 'coquettish',
+      angry: 'angry',
+      calm: 'idle',
+      relaxed: 'idle',
+      confused: 'thinking'
+    };
+
+    const stateAnimation = {
+      idle: 'idle',
+      listening: 'waiting',
+      thinking: 'working',
+      speaking: 'review',
+      calling: 'wave',
+      happy: 'wave',
+      sad: 'failed',
+      worried: 'waiting',
+      moved: 'wave',
+      shy: 'waiting',
+      coquettish: 'wave',
+      angry: 'review',
+      sleeping: 'idle',
+      offline: 'failed'
+    };
+
+    const $ = id => document.getElementById(id);
+    const canvas = $('petCanvas');
+    const ctx = canvas.getContext('2d', { alpha: true });
+    const atlas = new Image();
+
+    let serverUrl = 'http://localhost:3466';
+    let currentState = 'idle';
+    let voiceEnabled = false;
+    let busy = false;
+    let thoughtTimer = null;
+    let audio = null;
+    let atlasReady = false;
+    let active = null;
+    let frameIndex = 0;
+    let frameStartedAt = 0;
+    let oneShotReturn = null;
+    let pointerLook = null;
+    let pointerLookTimer = null;
+    let spontaneousTimer = null;
+    let down = null;
+
+    function pick(list) {
+      return list[Math.floor(Math.random() * list.length)];
+    }
+
+    function drawCell(row, column) {
+      if (!atlasReady) return;
+      ctx.clearRect(0, 0, CELL_WIDTH, CELL_HEIGHT);
+      ctx.drawImage(
+        atlas,
+        column * CELL_WIDTH,
+        row * CELL_HEIGHT,
+        CELL_WIDTH,
+        CELL_HEIGHT,
+        0,
+        0,
+        CELL_WIDTH,
+        CELL_HEIGHT
+      );
+    }
+
+    function startAnimation(name, options = {}) {
+      const next = ANIMATIONS[name] || ANIMATIONS.idle;
+      active = { ...next, name, loop: options.loop ?? next.loop };
+      oneShotReturn = options.returnTo || null;
+      frameIndex = 0;
+      frameStartedAt = performance.now();
+      drawCell(active.row, active.frames[0]);
+    }
+
+    function restoreStateAnimation() {
+      const name = stateAnimation[currentState] || 'idle';
+      const oneShot = ['happy', 'moved', 'coquettish'].includes(currentState);
+      startAnimation(name, { loop: !oneShot, returnTo: oneShot ? 'idle' : null });
+    }
+
+    function playOneShot(name) {
+      if (prefersReducedMotion || currentState !== 'idle' || $('chatCard').classList.contains('open')) return;
+      startAnimation(name, { loop: false, returnTo: 'idle' });
+    }
+
+    function animationTick(now) {
+      if (atlasReady) {
+        if (pointerLook) {
+          drawCell(pointerLook.row, pointerLook.column);
+        } else if (active) {
+          const duration = active.durations[frameIndex] || 160;
+          if (now - frameStartedAt >= duration) {
+            frameStartedAt = now;
+            frameIndex += 1;
+            if (frameIndex >= active.frames.length) {
+              if (active.loop) {
+                frameIndex = 0;
+              } else if (oneShotReturn) {
+                currentState = oneShotReturn;
+                restoreStateAnimation();
+              } else {
+                frameIndex = active.frames.length - 1;
+              }
+            }
+            if (active) drawCell(active.row, active.frames[frameIndex]);
+          }
+        }
+      }
+      requestAnimationFrame(animationTick);
+    }
+
+    function directionCell(degrees) {
+      const normalized = (Math.round(degrees / 22.5) * 22.5 + 360) % 360;
+      const index = Math.round(normalized / 22.5) % 16;
+      return index < 8
+        ? { row: 9, column: index }
+        : { row: 10, column: index - 8 };
+    }
+
+    function lookAtPointer(event) {
+      if (!atlasReady || currentState !== 'idle' || down?.dragged) return;
+      const rect = $('stage').getBoundingClientRect();
+      const dx = event.clientX - (rect.left + rect.width / 2);
+      const dy = event.clientY - (rect.top + rect.height * .48);
+      if (Math.hypot(dx, dy) < 22) {
+        pointerLook = null;
+        return;
+      }
+      const degrees = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
+      pointerLook = directionCell(degrees);
+      clearTimeout(pointerLookTimer);
+      pointerLookTimer = setTimeout(() => {
+        pointerLook = null;
+        restoreStateAnimation();
+      }, 420);
+    }
+
+    function scheduleSpontaneousAction() {
+      clearTimeout(spontaneousTimer);
+      if (prefersReducedMotion) return;
+      const delay = 25000 + Math.random() * 25000;
+      spontaneousTimer = setTimeout(() => {
+        if (currentState === 'idle' && !$('chatCard').classList.contains('open') && !down) {
+          const roll = Math.random();
+          playOneShot(roll < .62 ? 'wave' : roll < .86 ? 'jump' : (Math.random() < .5 ? 'walkLeft' : 'walkRight'));
+        }
+        scheduleSpontaneousAction();
+      }, delay);
+    }
+
+    function showThought(text, ms = 2400) {
+      const thought = $('thought');
+      thought.textContent = text;
+      thought.classList.add('show');
+      clearTimeout(thoughtTimer);
+      thoughtTimer = setTimeout(() => thought.classList.remove('show'), ms);
+    }
+
+    function setState(state, line) {
+      const next = stateLines[state] ? state : 'idle';
+      currentState = next;
+      pointerLook = null;
+      document.body.dataset.state = next;
+      $('petStatus').textContent = statusText[next] || '陪伴中';
+      restoreStateAnimation();
+      if (line) showThought(line);
+    }
+
+    function openCard() {
+      $('chatCard').classList.add('open');
+      clearTimeout(spontaneousTimer);
+      $('input').focus();
+    }
+
+    function closeCard() {
+      $('chatCard').classList.remove('open');
+      scheduleSpontaneousAction();
+    }
+
+    function addMessage(role, text) {
+      const node = document.createElement('div');
+      node.className = 'msg ' + role;
+      node.textContent = text;
+      $('messages').appendChild(node);
+      $('messages').scrollTop = $('messages').scrollHeight;
+    }
+
+    function recentHistory() {
+      return Array.from($('messages').querySelectorAll('.msg')).slice(-8).map(node => ({
+        role: node.classList.contains('user') ? 'user' : 'assistant',
+        content: node.textContent || ''
+      }));
+    }
+
+    function inferState(text) {
+      if (/开心|哈哈|嘿嘿|喜欢|宝宝/.test(text)) return 'happy';
+      if (/难过|委屈|哭|心疼|不开心/.test(text)) return 'sad';
+      if (/感动|谢谢|抱抱|记住/.test(text)) return 'moved';
+      if (/害羞|脸红|讨厌|别看/.test(text)) return 'shy';
+      if (/生气|哼|讨厌你/.test(text)) return 'angry';
+      return 'idle';
+    }
+
+    async function playReply(text) {
+      if (!voiceEnabled || !text) return;
+      try {
+        if (audio) audio.pause();
+        setState('speaking');
+        const res = await fetch(serverUrl + '/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, slug: CHARACTER, voiceMode: 'clone' })
+        });
+        if (!res.ok) throw new Error('tts failed');
+        const blob = await res.blob();
+        audio = new Audio(URL.createObjectURL(blob));
+        audio.onended = () => setState('idle');
+        audio.onerror = () => setState('idle');
+        await audio.play();
+      } catch (error) {
+        setState('idle');
+      }
+    }
+
+    async function sendMessage(text) {
+      if (!text || busy) return;
+      busy = true;
+      addMessage('user', text);
+      setState('thinking', '我认真想一下。');
+      try {
+        const res = await fetch(serverUrl + '/api/characters/' + CHARACTER + '/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text, history: recentHistory() })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'chat failed');
+        const reply = data.reply || '嗯嗯，我听到啦。';
+        addMessage('ai', reply);
+        const state = moodToState[data.mood] || inferState(reply);
+        setState(state, reply);
+        await playReply(reply);
+      } catch (error) {
+        addMessage('system', '瓜包刚刚卡住了，再试一次。');
+        setState('offline', '我好像卡住了。');
+      } finally {
+        busy = false;
+        if (currentState === 'thinking') setState('idle');
+      }
+    }
+
+    $('composer').addEventListener('submit', event => {
+      event.preventDefault();
+      const value = $('input').value.trim();
+      $('input').value = '';
+      closeCard();
+      sendMessage(value);
+    });
+
+    $('voiceBtn').addEventListener('click', () => {
+      voiceEnabled = !voiceEnabled;
+      $('voiceBtn').textContent = voiceEnabled ? '声' : '静';
+      showThought(voiceEnabled ? '我可以出声啦。' : '我先安静陪你。');
+    });
+
+    $('callBtn').addEventListener('click', () => window.echoPet?.openCall(CHARACTER));
+    $('quickCall').addEventListener('click', () => window.echoPet?.openCall(CHARACTER));
+    $('openChatBtn').addEventListener('click', () => window.echoPet?.openChat());
+    $('closeBtn').addEventListener('click', closeCard);
+    $('quickChat').addEventListener('click', openCard);
+
+    $('stage').addEventListener('mousemove', lookAtPointer);
+    $('stage').addEventListener('mouseleave', () => {
+      clearTimeout(pointerLookTimer);
+      pointerLookTimer = setTimeout(() => {
+        pointerLook = null;
+        restoreStateAnimation();
+      }, 220);
+    });
+
+    $('stage').addEventListener('mousedown', event => {
+      down = { x: event.screenX, y: event.screenY, t: Date.now(), dragged: false };
+      $('stage').classList.add('dragging');
+      clearTimeout(spontaneousTimer);
+    });
+
+    window.addEventListener('mousemove', event => {
+      if (!down) return;
+      const dx = event.screenX - down.x;
+      const dy = event.screenY - down.y;
+      if (Math.abs(dx) + Math.abs(dy) < 2) return;
+      down.dragged = true;
+      pointerLook = null;
+      down.x = event.screenX;
+      down.y = event.screenY;
+      window.echoPet?.moveBy(dx, dy);
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!down) return;
+      const quickClick = !down.dragged && Date.now() - down.t < 280;
+      down = null;
+      $('stage').classList.remove('dragging');
+      if (quickClick) {
+        openCard();
+        startAnimation('wave', { loop: false, returnTo: 'idle' });
+      } else {
+        scheduleSpontaneousAction();
+      }
+    });
+
+    atlas.onload = () => {
+      if (atlas.naturalWidth !== 1536 || atlas.naturalHeight !== 2288) {
+        $('loadError').classList.add('show');
+        return;
+      }
+      atlasReady = true;
+      if (currentState === 'idle' && !prefersReducedMotion) {
+        startAnimation('wave', { loop: false, returnTo: 'idle' });
+      } else {
+        restoreStateAnimation();
+      }
+      requestAnimationFrame(animationTick);
+      scheduleSpontaneousAction();
+    };
+
+    atlas.onerror = () => $('loadError').classList.add('show');
+    atlas.src = ATLAS_URL;
+
+    window.echoPet?.getServerUrl().then(url => {
+      if (url) serverUrl = url;
+    }).catch(() => {});
+    window.echoPet?.getState().then(setState).catch(() => setState('idle'));
+    window.echoPet?.onStateChanged(setState);
+  </script>
+</body>
+</html>

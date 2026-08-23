@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>灵犀 ASR 识别测试器</title>
+<style>
+:root {
+  --bg: #f7f4fb;
+  --panel: #ffffff;
+  --ink: #282236;
+  --muted: #7b7486;
+  --line: #ebe5f0;
+  --brand: #b786cf;
+  --brand-dark: #9461b1;
+  --danger: #ea5c70;
+  --ok: #36a269;
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  background: var(--bg);
+}
+main {
+  width: min(920px, calc(100vw - 36px));
+  margin: 0 auto;
+  padding: 38px 0 46px;
+}
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+h1 {
+  margin: 0;
+  font-size: 25px;
+  letter-spacing: 0;
+}
+.hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  line-height: 1.7;
+  font-size: 14px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 14px 36px rgba(64, 45, 82, .08);
+  padding: 22px;
+  margin-top: 16px;
+}
+.row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+button {
+  border: 0;
+  border-radius: 999px;
+  padding: 12px 20px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.primary { background: var(--brand); color: #fff; }
+.primary:hover { background: var(--brand-dark); }
+.danger { background: var(--danger); color: #fff; }
+.ghost {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+}
+button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.meter {
+  width: 240px;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #eee8f2;
+}
+.meter > div {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--brand), #78badf);
+  transition: width .08s linear;
+}
+.status {
+  min-width: 140px;
+  color: var(--muted);
+  font-size: 14px;
+}
+label {
+  display: block;
+  margin: 18px 0 8px;
+  font-weight: 800;
+}
+input, textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 13px;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  outline: none;
+}
+textarea {
+  min-height: 82px;
+  resize: vertical;
+  line-height: 1.6;
+}
+input:focus, textarea:focus { border-color: var(--brand); }
+.result {
+  min-height: 76px;
+  padding: 16px;
+  border-radius: 8px;
+  background: #fbf9fd;
+  border: 1px solid var(--line);
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.result.good { border-color: rgba(54, 162, 105, .45); background: #f4fbf7; }
+.result.bad { border-color: rgba(234, 92, 112, .45); background: #fff6f7; }
+.meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.meta div {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.meta b {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.log {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+a { color: var(--brand-dark); }
+@media (max-width: 720px) {
+  .top { align-items: flex-start; flex-direction: column; }
+  .meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .meter { width: 100%; }
+}
+</style>
+</head>
+<body>
+<main>
+  <section class="top">
+    <div>
+      <h1>ASR 识别测试器</h1>
+      <p class="hint">临时工具：只录你的声音，只做语音识别，不触发聊天、不生成回复、不写入小鱼记忆。录音会用 WAV 保存，方便排查麦克风和 Whisper 识别效果。</p>
+    </div>
+    <button class="ghost" id="openCallBtn">打开通话页</button>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <button class="primary" id="startBtn">开始录音</button>
+      <button class="danger" id="stopBtn" disabled>停止并识别</button>
+      <div class="meter" aria-label="音量"><div id="meterFill"></div></div>
+      <div class="status" id="status">等待开始</div>
+    </div>
+
+    <label for="expected">我实际说的是（可选，用来自动对比）</label>
+    <input id="expected" placeholder="例如：小鱼你听得到我说话吗">
+
+    <label>识别结果</label>
+    <div class="result" id="result">还没有识别结果。</div>
+
+    <div class="meta">
+      <div><b>ASR 延迟</b><span id="asrMs">-</span></div>
+      <div><b>录音时长</b><span id="duration">-</span></div>
+      <div><b>文件大小</b><span id="bytes">-</span></div>
+      <div><b>置信诊断</b><span id="quality">-</span></div>
+    </div>
+
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<script>
+const slug = new URL(location.href).searchParams.get('slug') || 'xiaoyu';
+const $ = id => document.getElementById(id);
+
+let stream = null;
+let audioContext = null;
+let sourceNode = null;
+let processorNode = null;
+let silentGain = null;
+let analyser = null;
+let analyserData = null;
+let rafId = null;
+let pcmChunks = [];
+let recordingStartedAt = 0;
+let recordingStoppedAt = 0;
+let sampleRate = 48000;
+
+function setStatus(text) {
+  $('status').textContent = text;
+}
+
+function setBusy(isRecording, isSending = false) {
+  $('startBtn').disabled = isRecording || isSending;
+  $('stopBtn').disabled = !isRecording || isSending;
+}
+
+function formatMs(ms) {
+  if (!Number.isFinite(ms)) return '-';
+  if (ms < 1000) return Math.round(ms) + ' ms';
+  return (ms / 1000).toFixed(2) + ' s';
+}
+
+function updateMeter() {
+  if (!analyser || !analyserData) return;
+  analyser.getByteTimeDomainData(analyserData);
+  let sum = 0;
+  for (let i = 0; i < analyserData.length; i++) {
+    const v = (analyserData[i] - 128) / 128;
+    sum += v * v;
+  }
+  const rms = Math.sqrt(sum / analyserData.length);
+  $('meterFill').style.width = Math.min(100, Math.round(rms * 480)) + '%';
+  rafId = requestAnimationFrame(updateMeter);
+}
+
+function floatTo16BitPcm(floatSamples) {
+  const buffer = new ArrayBuffer(floatSamples.length * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < floatSamples.length; i++) {
+    const s = Math.max(-1, Math.min(1, floatSamples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Uint8Array(buffer);
+}
+
+function writeAscii(view, offset, text) {
+  for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+}
+
+function encodeWav(floatChunks, rate) {
+  const totalSamples = floatChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const samples = new Float32Array(totalSamples);
+  let offset = 0;
+  for (const chunk of floatChunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const pcm = floatTo16BitPcm(samples);
+  const wav = new ArrayBuffer(44 + pcm.length);
+  const view = new DataView(wav);
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + pcm.length, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, pcm.length, true);
+  new Uint8Array(wav, 44).set(pcm);
+  return new Blob([wav], { type: 'audio/wav' });
+}
+
+function blobToBase64(blob) {
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onload = e => resolve(String(e.target.result).split(',')[1]);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function normalizeForCompare(text) {
+  return String(text || '').replace(/[^\u3400-\u9FFFA-Za-z0-9]/g, '').toLowerCase();
+}
+
+function editDistance(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+function similarity(expected, actual) {
+  const a = normalizeForCompare(expected);
+  const b = normalizeForCompare(actual);
+  if (!a || !b) return null;
+  const maxLen = Math.max(a.length, b.length);
+  return Math.max(0, 1 - editDistance(a, b) / maxLen);
+}
+
+async function startRecording() {
+  pcmChunks = [];
+  recordingStartedAt = Date.now();
+  recordingStoppedAt = 0;
+  $('result').className = 'result';
+  $('result').textContent = '正在录音，说完以后点“停止并识别”。';
+  $('log').textContent = '';
+  $('asrMs').textContent = '-';
+  $('duration').textContent = '-';
+  $('bytes').textContent = '-';
+  $('quality').textContent = '-';
+
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+  });
+  audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  sampleRate = audioContext.sampleRate;
+  sourceNode = audioContext.createMediaStreamSource(stream);
+  analyser = audioContext.createAnalyser();
+  analyser.fftSize = 1024;
+  analyserData = new Uint8Array(analyser.fftSize);
+  processorNode = audioContext.createScriptProcessor(4096, 1, 1);
+  silentGain = audioContext.createGain();
+  silentGain.gain.value = 0;
+  processorNode.onaudioprocess = e => {
+    const input = e.inputBuffer.getChannelData(0);
+    pcmChunks.push(new Float32Array(input));
+  };
+  sourceNode.connect(analyser);
+  sourceNode.connect(processorNode);
+  processorNode.connect(silentGain);
+  silentGain.connect(audioContext.destination);
+  updateMeter();
+  setBusy(true);
+  setStatus('录音中');
+}
+
+function cleanupAudio() {
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = null;
+  if (processorNode) {
+    processorNode.onaudioprocess = null;
+    try { processorNode.disconnect(); } catch (e) {}
+  }
+  if (sourceNode) {
+    try { sourceNode.disconnect(); } catch (e) {}
+  }
+  if (silentGain) {
+    try { silentGain.disconnect(); } catch (e) {}
+  }
+  if (stream) stream.getTracks().forEach(track => track.stop());
+  if (audioContext) audioContext.close().catch(() => {});
+  stream = null;
+  audioContext = null;
+  sourceNode = null;
+  processorNode = null;
+  silentGain = null;
+  analyser = null;
+  analyserData = null;
+  $('meterFill').style.width = '0%';
+}
+
+async function stopAndTranscribe() {
+  recordingStoppedAt = Date.now();
+  const durationMs = recordingStoppedAt - recordingStartedAt;
+  const chunks = pcmChunks.slice();
+  cleanupAudio();
+  setBusy(false, true);
+  setStatus('识别中');
+  if (!chunks.length || durationMs < 250) {
+    $('result').className = 'result bad';
+    $('result').textContent = '录音太短，没有可识别内容。';
+    setStatus('等待开始');
+    setBusy(false);
+    return;
+  }
+  const blob = encodeWav(chunks, sampleRate);
+  $('duration').textContent = formatMs(durationMs);
+  $('bytes').textContent = Math.round(blob.size / 1024) + ' KB';
+  const b64 = await blobToBase64(blob);
+  const started = Date.now();
+  try {
+    const res = await fetch('/api/characters/' + slug + '/asr-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audio: b64,
+        mimeType: 'audio/wav',
+        clientMeta: {
+          source: 'asr-test',
+          captureMode: 'pcm_wav',
+          sampleRate,
+          durationMs,
+          chunks: chunks.length,
+        }
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'ASR request failed');
+    const expected = $('expected').value.trim();
+    const score = similarity(expected, data.text || '');
+    $('result').className = 'result ' + (data.accepted ? 'good' : 'bad');
+    $('result').textContent = data.text || '没有识别到有效文字。';
+    $('asrMs').textContent = formatMs(data.asrMs ?? data.latency?.asrMs ?? Date.now() - started);
+    $('quality').textContent = data.accepted ? '可接受' : (data.rejectReason || '不可用');
+    const scoreText = score === null ? '' : '对比相似度：' + Math.round(score * 100) + '%\n';
+    const diagnosis = Array.isArray(data.diagnosis) ? data.diagnosis.join('；') : '';
+    $('log').innerHTML = scoreText
+      + 'noSpeechProb：' + Number(data.noSpeechProb || 0).toFixed(2)
+      + '，avgLogprob：' + Number(data.avgLogprob || 0).toFixed(2)
+      + '<br>诊断：' + (diagnosis || '无')
+      + '<br>录音文件：<a href="' + data.inputAudioUrl + '" target="_blank">' + data.inputAudioFile + '</a>';
+    setStatus('识别完成');
+  } catch (e) {
+    $('result').className = 'result bad';
+    $('result').textContent = '识别失败：' + e.message;
+    setStatus('识别失败');
+  } finally {
+    setBusy(false);
+  }
+}
+
+$('startBtn').onclick = () => startRecording().catch(e => {
+  cleanupAudio();
+  setBusy(false);
+  setStatus('麦克风不可用');
+  $('result').className = 'result bad';
+  $('result').textContent = '无法访问麦克风：' + e.message;
+});
+$('stopBtn').onclick = () => stopAndTranscribe();
+$('openCallBtn').onclick = () => window.open('/call?slug=' + encodeURIComponent(slug), '_blank');
+</script>
+</body>
+</html>

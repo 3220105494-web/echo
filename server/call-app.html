@@ -1,0 +1,749 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>灵犀语音通话</title>
+<style>
+:root {
+  --bg0: #151226;
+  --bg1: #221a38;
+  --ink: #fff8ff;
+  --muted: rgba(255,248,255,.66);
+  --line: rgba(255,255,255,.12);
+  --brand: #8f7cff;
+  --pink: #ff8bbb;
+  --blue: #72b7ff;
+  --green: #63d8ae;
+  --danger: #ff5f72;
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 22%, rgba(143,124,255,.42), transparent 28%),
+    radial-gradient(circle at 78% 16%, rgba(255,139,187,.20), transparent 26%),
+    linear-gradient(160deg, var(--bg1), var(--bg0));
+}
+button { font: inherit; cursor: pointer; }
+.call {
+  min-height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: 26px 22px 28px;
+}
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: rgba(255,255,255,.45);
+  font-size: 12px;
+}
+.brand { letter-spacing: .08em; text-transform: uppercase; }
+.state-pill {
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255,255,255,.08);
+}
+.person {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.avatar-ring {
+  position: relative;
+  width: 154px;
+  height: 154px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 22px;
+}
+.avatar-ring::before,
+.avatar-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.22);
+  opacity: 0;
+}
+body[data-state="listening"] .avatar-ring::before,
+body[data-state="thinking"] .avatar-ring::before,
+body[data-state="speaking"] .avatar-ring::before {
+  animation: ripple 1.38s ease-out infinite;
+}
+body[data-state="speaking"] .avatar-ring::after { animation: ripple 1.38s ease-out infinite .42s; }
+.orb {
+  position: absolute;
+  inset: 18px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 42% 32%, rgba(255,255,255,.85), rgba(255,255,255,.18) 18%, transparent 34%),
+    conic-gradient(from 40deg, var(--brand), var(--pink), var(--blue), var(--brand));
+  filter: blur(.2px);
+  box-shadow: 0 0 42px rgba(143,124,255,.34), inset 0 0 26px rgba(255,255,255,.22);
+  animation: orb 5s linear infinite;
+}
+.avatar {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid rgba(255,255,255,.58);
+  box-shadow: 0 18px 54px rgba(0,0,0,.32);
+}
+.name { font-size: 25px; font-weight: 900; }
+.status { margin-top: 8px; min-height: 22px; color: var(--muted); font-size: 14px; }
+.timer { margin-top: 8px; color: rgba(255,255,255,.45); font-size: 13px; font-variant-numeric: tabular-nums; }
+.wave {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+.bar {
+  width: 4px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.48);
+  animation: wave 1.05s ease-in-out infinite;
+}
+.bar:nth-child(2) { animation-delay: .08s; }
+.bar:nth-child(3) { animation-delay: .16s; }
+.bar:nth-child(4) { animation-delay: .24s; }
+.bar:nth-child(5) { animation-delay: .32s; }
+body[data-state="idle"] .bar, body[data-state="calling"] .bar { animation-play-state: paused; opacity: .32; }
+body[data-state="listening"] .bar { background: var(--blue); }
+body[data-state="thinking"] .bar { background: var(--brand); }
+body[data-state="speaking"] .bar { background: var(--pink); }
+.transcript {
+  display: none;
+  width: min(100%, 370px);
+  max-height: 126px;
+  overflow-y: auto;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: rgba(255,255,255,.08);
+  color: rgba(255,255,255,.72);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.line { margin: 3px 0; }
+.line.user { color: #b9dcff; }
+.line.ai { color: #ffd2e2; }
+.line.system { color: rgba(255,255,255,.50); text-align: center; }
+.debug-line {
+  display: none;
+  width: min(100%, 370px);
+  min-height: 16px;
+  margin-top: 8px;
+  color: rgba(255,255,255,.46);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+}
+body.debug-call .debug-line,
+body.debug-call .transcript {
+  display: block;
+}
+.hangup-only {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+}
+.round {
+  width: 62px;
+  height: 62px;
+  border: 0;
+  border-radius: 50%;
+  color: white;
+  background: var(--danger);
+  box-shadow: 0 16px 32px rgba(255,95,114,.24);
+  font-size: 25px;
+  transform: rotate(135deg);
+}
+.primary-label { color: rgba(255,255,255,.74); font-size: 13px; }
+@keyframes ripple { 0% { transform: scale(.78); opacity: .72; } 100% { transform: scale(1.36); opacity: 0; } }
+@keyframes orb { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+@keyframes wave { 0%,100% { height: 8px; } 50% { height: 32px; } }
+</style>
+</head>
+<body data-state="calling">
+<div class="call">
+  <header class="top">
+    <div class="brand">灵犀语音</div>
+    <div class="state-pill" id="statePill">原声通话</div>
+  </header>
+  <main class="person">
+    <div class="avatar-ring">
+      <div class="orb"></div>
+      <img class="avatar" id="avatar" alt="">
+    </div>
+    <div class="name" id="name">小瓜</div>
+    <div class="status" id="status">正在通话</div>
+    <div class="timer" id="timer">00:00</div>
+    <div class="wave" aria-hidden="true"><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div></div>
+    <section class="transcript" id="transcript">
+      <div class="line system">通话已接通，你直接说就好。</div>
+    </section>
+    <div class="debug-line" id="voiceDebug"></div>
+  </main>
+  <footer class="hangup-only">
+    <button class="round" id="endBtn" title="挂断">☎</button>
+    <div class="primary-label">挂断</div>
+  </footer>
+</div>
+
+<script>
+let slug = new URL(location.href).searchParams.get('slug') || 'xiaoyu';
+const DEBUG_CALL = new URL(location.href).searchParams.get('debug') === '1';
+let mediaRecorder = null;
+let audioChunks = [];
+let captureChunks = [];
+let captureMimeType = 'audio/webm';
+let pcmChunks = [];
+let pcmSampleRate = 48000;
+let pcmProcessorNode = null;
+let pcmSilentGain = null;
+let isMuted = false;
+let currentAudio = null;
+let startedAt = Date.now();
+let timerId = null;
+let micStream = null;
+let audioContext = null;
+let analyser = null;
+let analyserData = null;
+let vadFrame = null;
+let micEnabled = true;
+let isRecording = false;
+let waitingReply = false;
+let noiseFloor = 0.012;
+let lastVoiceAt = 0;
+let speechStartedAt = 0;
+let turnStartedAt = 0;
+let turnEndedAt = 0;
+let turnPeakRms = 0;
+let turnStartNoiseFloor = 0;
+let turnStartThreshold = 0;
+let turnStopReason = 'unknown';
+let currentRequest = null;
+let transcriptHistory = [];
+let suppressVadUntil = 0;
+let voiceCacheClips = [];
+let bargeVoiceStartedAt = 0;
+let lastTurnSentAt = 0;
+
+const SILENCE_TO_SEND_MS = 950;
+const MIN_SPEECH_MS = 680;
+const MAX_TURN_MS = 9000;
+const BARGE_IN_MS = 260;
+const TURN_COOLDOWN_MS = 280;
+const RECORDER_TIMESLICE_MS = 200;
+const PRE_ROLL_MS = 650;
+const CAPTURE_BUFFER_MS = 15000;
+const $ = id => document.getElementById(id);
+
+function formatDuration(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
+}
+
+function startTimer() {
+  clearInterval(timerId);
+  timerId = setInterval(() => { $('timer').textContent = formatDuration(Date.now() - startedAt); }, 500);
+}
+
+function setState(state, label) {
+  const labels = {
+    idle: '等你说话',
+    listening: '正在听你说',
+    thinking: '小瓜想一下',
+    speaking: '小瓜正在说话',
+    calling: '正在通话',
+    offline: '连接异常'
+  };
+  document.body.dataset.state = state;
+  $('status').textContent = label || labels[state] || '正在通话';
+  $('statePill').textContent = state === 'speaking' ? '原声播放中' : state === 'listening' ? '正在收音' : state === 'thinking' ? '生成回复中' : '原声通话';
+  window.echoCall?.setPetState(state).catch(() => {});
+}
+
+function addLine(type, text) {
+  console.debug('[call]', type, text);
+  if (!DEBUG_CALL) return;
+  const div = document.createElement('div');
+  div.className = 'line ' + type;
+  div.textContent = text;
+  $('transcript').appendChild(div);
+  $('transcript').scrollTop = $('transcript').scrollHeight;
+}
+
+function setVoiceDebug(data) {
+  if (!DEBUG_CALL) return;
+  if (!$('voiceDebug')) return;
+  if (!data) {
+    $('voiceDebug').textContent = '';
+    return;
+  }
+  const latency = data.latency || {};
+  const asr = data.asr || {};
+  const parts = [];
+  if (latency.asrMs !== undefined) parts.push('ASR ' + latency.asrMs + 'ms');
+  if (latency.llmMs !== undefined) parts.push('LLM ' + latency.llmMs + 'ms');
+  if (latency.ttsMs !== undefined) parts.push('TTS ' + latency.ttsMs + 'ms');
+  if (latency.totalMs !== undefined) parts.push('Total ' + latency.totalMs + 'ms');
+  if (data.voiceStatus) parts.push('Voice ' + data.voiceStatus);
+  if (asr.noSpeechProb !== undefined) parts.push('noSpeech ' + Number(asr.noSpeechProb).toFixed(2));
+  if (asr.avgLogprob !== undefined) parts.push('logprob ' + Number(asr.avgLogprob).toFixed(2));
+  $('voiceDebug').textContent = parts.join(' 路 ');
+}
+
+function getRecorderMimeType() {
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  return candidates.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+}
+
+function pruneCaptureBuffer(now = Date.now()) {
+  captureChunks = captureChunks.filter(item => now - item.ts <= CAPTURE_BUFFER_MS);
+}
+
+function prunePcmBuffer(now = Date.now()) {
+  pcmChunks = pcmChunks.filter(item => now - item.ts <= CAPTURE_BUFFER_MS);
+}
+
+function floatTo16BitPcm(floatSamples) {
+  const buffer = new ArrayBuffer(floatSamples.length * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < floatSamples.length; i++) {
+    const s = Math.max(-1, Math.min(1, floatSamples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Uint8Array(buffer);
+}
+
+function writeAscii(view, offset, text) {
+  for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+}
+
+function encodeWav(floatChunks, sampleRate) {
+  const totalSamples = floatChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  if (!totalSamples) return null;
+  const samples = new Float32Array(totalSamples);
+  let offset = 0;
+  for (const chunk of floatChunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const pcm = floatTo16BitPcm(samples);
+  const wav = new ArrayBuffer(44 + pcm.length);
+  const view = new DataView(wav);
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + pcm.length, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, pcm.length, true);
+  new Uint8Array(wav, 44).set(pcm);
+  return new Blob([wav], { type: 'audio/wav' });
+}
+
+function buildTurnWavBlob(endedAt) {
+  const endLimit = endedAt + 120;
+  const selected = pcmChunks.filter(item => item.ts >= turnStartedAt - 120 && item.ts <= endLimit);
+  const blob = encodeWav(selected.map(item => item.samples), pcmSampleRate);
+  return {
+    blob,
+    selectedPcmChunks: selected.length,
+    pcmBufferedChunks: pcmChunks.length,
+    pcmSampleRate,
+  };
+}
+
+function startContinuousRecorder() {
+  if (mediaRecorder && mediaRecorder.state === 'recording') return;
+  const mimeType = getRecorderMimeType();
+  captureMimeType = mimeType || 'audio/webm';
+  captureChunks = [];
+  mediaRecorder = new MediaRecorder(micStream, mimeType ? { mimeType } : undefined);
+  mediaRecorder.ondataavailable = e => {
+    if (!e.data || e.data.size <= 0) return;
+    const now = Date.now();
+    captureChunks.push({ blob: e.data, ts: now });
+    pruneCaptureBuffer(now);
+  };
+  mediaRecorder.onerror = () => setState('offline');
+  mediaRecorder.start(RECORDER_TIMESLICE_MS);
+}
+
+async function loadCharacter() {
+  try {
+    const res = await fetch('/api/characters');
+    const data = await res.json();
+    const c = (data.characters || []).find(item => item.slug === slug);
+    const isXiaogua = slug === 'xiaoyu';
+    $('name').textContent = isXiaogua ? '小瓜' : (c?.name || slug);
+    $('avatar').src = isXiaogua ? '/assets/xiaogua-avatar.jpg' : (c?.avatar_url || '/api/characters/' + slug + '/avatar');
+  } catch (e) {
+    $('name').textContent = slug === 'xiaoyu' ? '小瓜' : slug;
+    $('avatar').src = slug === 'xiaoyu' ? '/assets/xiaogua-avatar.jpg' : '/api/characters/' + slug + '/avatar';
+  }
+}
+
+async function loadVoiceCache() {
+  try {
+    const res = await fetch('/api/characters/' + slug + '/voice-cache/manifest');
+    const data = await res.json();
+    voiceCacheClips = (data.phrases || []).filter(item => item.exists && item.url);
+  } catch (e) {
+    voiceCacheClips = [];
+  }
+}
+
+function getRms() {
+  analyser.getByteTimeDomainData(analyserData);
+  let sum = 0;
+  for (let i = 0; i < analyserData.length; i++) {
+    const v = (analyserData[i] - 128) / 128;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / analyserData.length);
+}
+
+function vadThreshold() {
+  return Math.max(0.012, noiseFloor * 2.25);
+}
+
+function vadPreRollThreshold() {
+  return Math.max(0.007, vadThreshold() * 0.55);
+}
+
+async function startAutoListen() {
+  if (micStream) return;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const source = audioContext.createMediaStreamSource(micStream);
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.12;
+    analyserData = new Uint8Array(analyser.fftSize);
+    source.connect(analyser);
+    pcmSampleRate = audioContext.sampleRate;
+    pcmChunks = [];
+    pcmProcessorNode = audioContext.createScriptProcessor(4096, 1, 1);
+    pcmSilentGain = audioContext.createGain();
+    pcmSilentGain.gain.value = 0;
+    pcmProcessorNode.onaudioprocess = e => {
+      const input = e.inputBuffer.getChannelData(0);
+      const now = Date.now();
+      pcmChunks.push({ ts: now, samples: new Float32Array(input) });
+      prunePcmBuffer(now);
+    };
+    source.connect(pcmProcessorNode);
+    pcmProcessorNode.connect(pcmSilentGain);
+    pcmSilentGain.connect(audioContext.destination);
+    startContinuousRecorder();
+    setState('idle');
+    runVad();
+  } catch (e) {
+    micEnabled = false;
+    addLine('system', '无法访问麦克风，请检查权限后重试。');
+    setState('offline');
+  }
+}
+
+function stopAutoListen() {
+  if (vadFrame) cancelAnimationFrame(vadFrame);
+  vadFrame = null;
+  if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+  mediaRecorder = null;
+  captureChunks = [];
+  if (pcmProcessorNode) {
+    pcmProcessorNode.onaudioprocess = null;
+    try { pcmProcessorNode.disconnect(); } catch (e) {}
+  }
+  if (pcmSilentGain) {
+    try { pcmSilentGain.disconnect(); } catch (e) {}
+  }
+  pcmProcessorNode = null;
+  pcmSilentGain = null;
+  pcmChunks = [];
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micStream = null;
+  if (audioContext) audioContext.close().catch(() => {});
+  audioContext = null;
+  analyser = null;
+  analyserData = null;
+}
+
+function runVad() {
+  if (!micEnabled || !analyser) return;
+  const now = Date.now();
+  const rms = getRms();
+  const threshold = vadThreshold();
+  const isVoice = rms > threshold;
+  const mayStartVoice = rms > vadPreRollThreshold();
+  if (currentAudio && !currentAudio.paused) {
+    const canInterrupt = now > suppressVadUntil && rms > threshold * 1.25;
+    if (canInterrupt) {
+      if (!bargeVoiceStartedAt) bargeVoiceStartedAt = now;
+      if (now - bargeVoiceStartedAt > BARGE_IN_MS) {
+        currentAudio.pause();
+        currentAudio = null;
+        waitingReply = false;
+        bargeVoiceStartedAt = 0;
+        addLine('system', '你打断了小瓜。');
+        startTurnRecording();
+      }
+    } else {
+      bargeVoiceStartedAt = 0;
+    }
+    vadFrame = requestAnimationFrame(runVad);
+    return;
+  }
+  bargeVoiceStartedAt = 0;
+  if (now < suppressVadUntil) {
+    vadFrame = requestAnimationFrame(runVad);
+    return;
+  }
+  if (!isRecording && !waitingReply && !mayStartVoice) noiseFloor = noiseFloor * 0.97 + rms * 0.03;
+  if (mayStartVoice && !isRecording && !waitingReply) {
+    startTurnRecording();
+  }
+  if (isVoice) {
+    lastVoiceAt = now;
+  }
+  if (isRecording) {
+    turnPeakRms = Math.max(turnPeakRms, rms);
+    const silentFor = now - lastVoiceAt;
+    const turnMs = now - speechStartedAt;
+    if (turnMs > MAX_TURN_MS) stopTurnRecording('max_turn');
+    else if (silentFor > SILENCE_TO_SEND_MS && turnMs > MIN_SPEECH_MS) stopTurnRecording('silence');
+  }
+  vadFrame = requestAnimationFrame(runVad);
+}
+
+function startTurnRecording() {
+  if (Date.now() - lastTurnSentAt < TURN_COOLDOWN_MS) return;
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
+  try {
+    startContinuousRecorder();
+    audioChunks = [];
+    isRecording = true;
+    speechStartedAt = Date.now();
+    turnStartedAt = speechStartedAt - PRE_ROLL_MS;
+    turnEndedAt = 0;
+    turnPeakRms = 0;
+    turnStartNoiseFloor = noiseFloor;
+    turnStartThreshold = vadThreshold();
+    turnStopReason = 'unknown';
+    lastVoiceAt = speechStartedAt;
+    setState('listening');
+  } catch (e) {
+    addLine('system', '录音启动失败。');
+    setState('offline');
+  }
+}
+
+async function finishRecording(recordedType, recordedBlob, extraClientMeta = {}) {
+  isRecording = false;
+  const blob = recordedBlob || new Blob(audioChunks, { type: recordedType });
+  const clientMeta = {
+    source: 'call-app',
+    recorderMimeType: recordedType,
+    captureMode: extraClientMeta.captureMode || 'media_recorder',
+    blobBytes: blob.size,
+    selectedChunks: audioChunks.length,
+    captureBufferedChunks: captureChunks.length,
+    selectedPcmChunks: extraClientMeta.selectedPcmChunks,
+    pcmBufferedChunks: extraClientMeta.pcmBufferedChunks,
+    pcmSampleRate: extraClientMeta.pcmSampleRate,
+    recorderTimesliceMs: RECORDER_TIMESLICE_MS,
+    preRollMs: PRE_ROLL_MS,
+    silenceToSendMs: SILENCE_TO_SEND_MS,
+    minSpeechMs: MIN_SPEECH_MS,
+    maxTurnMs: MAX_TURN_MS,
+    speechMs: Math.max(0, (turnEndedAt || Date.now()) - speechStartedAt),
+    sentWindowMs: Math.max(0, (turnEndedAt || Date.now()) - turnStartedAt),
+    stopReason: turnStopReason,
+    startNoiseFloor: Number(turnStartNoiseFloor.toFixed(5)),
+    startThreshold: Number(turnStartThreshold.toFixed(5)),
+    peakRms: Number(turnPeakRms.toFixed(5)),
+  };
+  if (blob.size < 1400) {
+    setState('idle');
+    return;
+  }
+  lastTurnSentAt = Date.now();
+  waitingReply = true;
+  setState('thinking');
+  const b64 = await blobToBase64(blob);
+  try {
+    currentRequest = new AbortController();
+    const res = await fetch('/api/characters/' + slug + '/voice-message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: currentRequest.signal,
+      body: JSON.stringify({ audio: b64, mimeType: recordedType, history: transcriptHistory.slice(-8), fast: true, voiceMode: 'clone', clientMeta })
+    });
+    const data = await res.json();
+    setVoiceDebug(data);
+    if (!res.ok) throw new Error(data.error || 'voice request failed');
+    if (data.text) {
+      transcriptHistory.push({ role: 'user', content: data.text });
+    }
+    if (data.reply || data.spokenText) {
+      transcriptHistory.push({ role: 'assistant', content: data.spokenText || data.reply });
+    }
+    if (Array.isArray(data.replyVoiceFiles) && data.replyVoiceFiles.length && !isMuted) {
+      playAudioQueue(data.replyVoiceFiles.map(file => '/api/characters/' + slug + '/voice-msg/' + file));
+    } else if (data.replyAudioUrl && !isMuted) playAudio(data.replyAudioUrl);
+    else if (data.replyVoiceFile && !isMuted) playAudio('/api/characters/' + slug + '/voice-msg/' + data.replyVoiceFile);
+    else {
+      setState('idle');
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') {
+      addLine('system', '语音通话失败：' + e.message);
+      setState('offline');
+    }
+  } finally {
+    currentRequest = null;
+    waitingReply = false;
+  }
+}
+
+function blobToBase64(blob) {
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onload = e => resolve(String(e.target.result).split(',')[1]);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function stopTurnRecording(reason = 'manual') {
+  if (!isRecording) return;
+  isRecording = false;
+  const endedAt = Date.now();
+  turnEndedAt = endedAt;
+  turnStopReason = reason;
+  try {
+    if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.requestData();
+  } catch (e) {}
+  setTimeout(() => {
+    const wav = buildTurnWavBlob(endedAt);
+    if (wav.blob && wav.blob.size > 1400) {
+      audioChunks = [];
+      finishRecording('audio/wav', wav.blob, { ...wav, captureMode: 'pcm_wav' });
+      return;
+    }
+    const endLimit = endedAt + RECORDER_TIMESLICE_MS;
+    audioChunks = captureChunks
+      .filter(item => item.ts >= turnStartedAt && item.ts <= endLimit)
+      .map(item => item.blob);
+    finishRecording(captureMimeType, null, { captureMode: 'media_recorder_fallback' });
+  }, 80);
+}
+
+function chooseCachedAck() {
+  if (!voiceCacheClips.length) return null;
+  const preferred = voiceCacheClips.filter(item => item.id !== 'listen_1' && /^(listen|think|sweet|miss)_/.test(item.id));
+  const pool = preferred.length ? preferred : voiceCacheClips;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function playCachedAck() {
+  if (isMuted) return;
+  const clip = chooseCachedAck();
+  if (!clip) return;
+  playTransientAudio(clip.url);
+}
+
+function playTransientAudio(url) {
+  if (currentAudio) currentAudio.pause();
+  setState('speaking');
+  suppressVadUntil = Date.now() + 700;
+  currentAudio = new Audio(url);
+  currentAudio.onended = () => { currentAudio = null; setState(waitingReply ? 'thinking' : 'idle'); };
+  currentAudio.onerror = () => { currentAudio = null; setState(waitingReply ? 'thinking' : 'idle'); };
+  currentAudio.play().catch(() => { currentAudio = null; setState(waitingReply ? 'thinking' : 'idle'); });
+}
+
+function playAudio(url) {
+  if (currentAudio) currentAudio.pause();
+  setState('speaking');
+  waitingReply = true;
+  suppressVadUntil = Date.now() + 700;
+  currentAudio = new Audio(url);
+  currentAudio.onended = () => { currentAudio = null; waitingReply = false; setState('idle'); };
+  currentAudio.onerror = () => { currentAudio = null; waitingReply = false; setState('idle'); };
+  currentAudio.play().catch(() => { currentAudio = null; waitingReply = false; setState('idle'); });
+}
+
+function playAudioQueue(urls) {
+  const queue = urls.filter(Boolean);
+  const next = () => {
+    const url = queue.shift();
+    if (!url) {
+      currentAudio = null;
+      waitingReply = false;
+      setState('idle');
+      return;
+    }
+    if (currentAudio) currentAudio.pause();
+    setState('speaking');
+    waitingReply = true;
+    suppressVadUntil = Date.now() + 700;
+    currentAudio = new Audio(url);
+    currentAudio.onended = next;
+    currentAudio.onerror = next;
+    currentAudio.play().catch(next);
+  };
+  next();
+}
+
+$('endBtn').onclick = () => {
+  stopAutoListen();
+  window.echoCall?.close();
+};
+window.echoCall?.onCharacterChanged(nextSlug => {
+  slug = nextSlug || 'xiaoyu';
+  loadCharacter();
+  loadVoiceCache();
+});
+
+document.body.classList.toggle('debug-call', DEBUG_CALL);
+loadCharacter();
+loadVoiceCache();
+startTimer();
+setState('calling');
+startAutoListen();
+</script>
+</body>
+</html>

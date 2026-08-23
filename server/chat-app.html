@@ -3,768 +3,2718 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Echo Chat</title>
+<title>灵犀</title>
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #ededed; height: 100vh; display: flex; overflow: hidden; color: #191919; }
-#app { display: flex; width: 100vw; height: 100vh; }
-#sidebar { width: 280px; min-width: 280px; background: #2e3238; color: #fff; display: flex; flex-direction: column; height: 100vh; }
-.sidebar-header { padding: 14px 16px 12px; font-size: 16px; font-weight: 600; border-bottom: 1px solid #3a3f48; display: flex; justify-content: space-between; align-items: center; }
-.sidebar-header .badge { font-size: 11px; background: #07c160; color: #fff; padding: 2px 8px; border-radius: 10px; }
-#contactList { flex: 1; overflow-y: auto; padding: 4px 0; }
-#contactList::-webkit-scrollbar { width: 4px; }
-#contactList::-webkit-scrollbar-thumb { background: #555; border-radius: 2px; }
-.contact-item { display: flex; align-items: center; padding: 12px 16px; cursor: pointer; transition: background 0.15s; gap: 12px; }
-.contact-item:hover { background: #3a3f48; }
-.contact-item.active { background: #454c59; }
-.contact-item .c-avatar { width: 42px; height: 42px; border-radius: 6px; flex-shrink: 0; overflow: hidden; background: #555; }
-.contact-item .c-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.contact-item .c-info { flex: 1; min-width: 0; }
-.contact-item .c-name { font-size: 15px; font-weight: 500; }
-.contact-item .c-preview { font-size: 12px; color: #999; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.contact-item .c-dot { width: 8px; height: 8px; border-radius: 50%; background: #07c160; flex-shrink: 0; animation: pulse 2s infinite; }
-@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
-#btnNewContact { margin: 8px 12px; padding: 10px; border: none; border-radius: 8px; background: #07c160; color: #fff; font-size: 14px; cursor: pointer; font-weight: 500; }
-#btnNewContact:hover { background: #06ad56; }
-.sidebar-user { padding: 12px 16px; border-top: 1px solid #3a3f48; display: flex; align-items: center; gap: 10px; cursor: pointer; }
-.sidebar-user:hover { background: #3a3f48; }
-.sidebar-user .u-avatar { width: 36px; height: 36px; border-radius: 6px; overflow: hidden; background: #555; flex-shrink: 0; }
-.sidebar-user .u-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.sidebar-user .u-name { font-size: 14px; color: #ccc; }
-.sidebar-user .u-hint { font-size: 11px; color: #888; margin-top: 1px; }
-#mainArea { flex: 1; display: flex; flex-direction: column; height: 100vh; background: #f7f7f7; min-width: 0; }
-#chatHeader { display: flex; align-items: center; padding: 12px 18px; background: #fff; border-bottom: 1px solid #e8e8e8; gap: 12px; flex-shrink: 0; }
-#chatHeader .h-avatar { width: 38px; height: 38px; border-radius: 6px; overflow: hidden; background: #eee; flex-shrink: 0; }
-#chatHeader .h-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-#chatHeader .h-info { flex: 1; min-width: 0; }
-#chatHeader .h-name { font-size: 16px; font-weight: 600; }
-#chatHeader .h-status { font-size: 12px; color: #999; margin-top: 1px; }
-#chatHeader .h-actions { display: flex; gap: 6px; flex-shrink: 0; position: relative; }
-.h-btn { padding: 6px 12px; border: 1px solid #e0e0e0; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; color: #666; }
-.h-btn:hover { background: #f0f0f0; }
-.h-btn.active { background: #07c160; color: #fff; border-color: #07c160; }
-#messages { flex: 1; overflow-y: auto; padding: 16px 14px; scroll-behavior: smooth; }
-#messages::-webkit-scrollbar { width: 4px; }
-#messages::-webkit-scrollbar-thumb { background: #ddd; border-radius: 2px; }
-.msg { display: flex; margin-bottom: 16px; align-items: flex-end; animation: msgIn 0.3s ease-out; }
-@keyframes msgIn { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:translateY(0)} }
-.msg.theirs { justify-content: flex-start; }
+:root {
+  --bg: #f7f6fa;
+  --paper: #ffffff;
+  --paper-soft: #ffffff;
+  --ink: #202124;
+  --muted: #8a8a94;
+  --faint: #b4b1ba;
+  --line: #ebe9ef;
+  --brand: #b784cc;
+  --brand-soft: #f2e8f6;
+  --green: #72c49b;
+  --danger: #e86666;
+  --mine: #b784cc;
+  --theirs: #f4f3f7;
+  --shadow: 0 1px 2px rgba(26, 24, 30, 0.04), 0 8px 24px rgba(26, 24, 30, 0.04);
+  --shadow-soft: 0 1px 2px rgba(26, 24, 30, 0.04);
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--bg);
+}
+button, textarea, input { font: inherit; }
+button { cursor: pointer; }
+svg.icon {
+  width: 22px;
+  height: 22px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  display: block;
+}
+
+#app {
+  width: 100vw;
+  height: 100vh;
+  display: grid;
+  grid-template-columns: 246px minmax(520px, 1fr);
+  gap: 0;
+  padding: 0;
+}
+
+#sidebar, #mainArea, #insightPanel {
+  min-height: 0;
+  background: var(--paper-soft);
+}
+
+#sidebar {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 18px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+}
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.brand h1 {
+  margin: 0;
+  font-size: 18px;
+  letter-spacing: 0;
+}
+.brand p { display: none; }
+.side-nav {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.nav-item {
+  height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #6f6f75;
+  font-weight: 700;
+  text-align: left;
+}
+.nav-item.active {
+  background: var(--brand-soft);
+  color: #8f54a5;
+}
+.side-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 14px;
+}
+.tool-btn, .h-btn, .send-btn, .modal-actions button {
+  border: 0;
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: var(--shadow-soft);
+}
+.tool-btn {
+  height: 40px;
+  color: #8f54a5;
+  font-size: 13px;
+  font-weight: 700;
+}
+.tool-btn.primary {
+  color: white;
+  background: var(--brand);
+}
+
+#contactList {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 12px 12px;
+}
+.contact-item {
+  display: grid;
+  grid-template-columns: 46px 1fr auto;
+  gap: 11px;
+  align-items: center;
+  min-height: 66px;
+  padding: 10px;
+  border-radius: 18px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.contact-item:hover { background: rgba(255,255,255,.62); }
+.contact-item.active {
+  background: var(--brand-soft);
+  border-color: transparent;
+  box-shadow: var(--shadow-soft);
+}
+.c-avatar, .h-avatar, .m-avatar, .u-avatar {
+  overflow: hidden;
+  background: #eeeaf2;
+}
+.c-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 16px;
+}
+.c-avatar img, .h-avatar img, .m-avatar img, .u-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.c-name { font-size: 15px; font-weight: 800; }
+.c-preview { margin-top: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 5px rgba(66,201,141,.14); }
+
+.sidebar-user {
+  margin: 0 14px 14px;
+  padding: 12px;
+  border-radius: 18px;
+  background: rgba(255,255,255,.64);
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  cursor: pointer;
+}
+.u-avatar { width: 38px; height: 38px; border-radius: 14px; }
+.u-name { font-weight: 800; font-size: 14px; }
+.u-hint { margin-top: 2px; color: var(--muted); font-size: 11px; }
+
+#mainArea {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  overflow: hidden;
+}
+#mainArea.memory-mode {
+  grid-template-rows: auto 1fr;
+}
+#mainArea.memory-mode #messages,
+#mainArea.memory-mode #emptyState,
+#mainArea.memory-mode #inputArea {
+  display: none !important;
+}
+#mainArea.memory-mode #memoryWorkspace {
+  display: block;
+}
+#mainArea.character-mode {
+  grid-template-rows: auto 1fr;
+}
+#mainArea.character-mode #messages,
+#mainArea.character-mode #emptyState,
+#mainArea.character-mode #inputArea {
+  display: none !important;
+}
+#mainArea.character-mode #characterWorkspace {
+  display: block;
+}
+#chatHeader {
+  display: none;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.h-avatar { width: 38px; height: 38px; border-radius: 12px; }
+.h-info { flex: 1; min-width: 0; }
+.h-name { font-size: 18px; font-weight: 800; }
+.h-status { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.h-actions { display: flex; gap: 8px; position: relative; flex-wrap: wrap; justify-content: flex-end; }
+.h-btn {
+  width: 38px;
+  min-width: 38px;
+  height: 38px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: #6f6f75;
+  font-size: 0;
+  border-radius: 12px;
+}
+.h-btn.active {
+  color: #8f54a5;
+  background: var(--brand-soft);
+}
+.h-btn.call {
+  color: #6f6f75;
+  background: #fff;
+}
+.h-btn:hover { background: #f7f6fa; color: #8f54a5; }
+
+#statusBar {
+  display: none !important;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  color: var(--muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.sb-item { display: flex; align-items: center; gap: 6px; }
+.sb-label { color: #9aa0ba; }
+.sb-mood {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #fff;
+  color: #554bd4;
+  box-shadow: var(--shadow-soft);
+}
+
+#messages {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 20px;
+  background: #fbfafc;
+}
+#memoryWorkspace {
+  display: none;
+  overflow-y: auto;
+  padding: 24px 30px 36px;
+  background: #fbfafc;
+}
+#characterWorkspace {
+  display: none;
+  overflow-y: auto;
+  padding: 24px 30px 36px;
+  background: #fbfafc;
+}
+.settings-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  gap: 18px;
+}
+.settings-card {
+  padding: 18px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+}
+.settings-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.settings-title {
+  font-size: 18px;
+  font-weight: 900;
+}
+.settings-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings-profile {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+}
+.settings-avatar {
+  width: 82px;
+  height: 82px;
+  border-radius: 22px;
+  overflow: hidden;
+  background: #eeeaf2;
+}
+.settings-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.settings-name {
+  font-size: 24px;
+  font-weight: 900;
+}
+.settings-sub {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.settings-field {
+  display: grid;
+  gap: 7px;
+}
+.settings-field label {
+  color: #5d5a63;
+  font-size: 13px;
+  font-weight: 800;
+}
+.settings-field input,
+.settings-field select,
+.settings-field textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fbfafc;
+  color: var(--ink);
+  padding: 11px 12px;
+  outline: none;
+}
+.settings-field textarea {
+  min-height: 112px;
+  resize: vertical;
+  line-height: 1.6;
+}
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.segment {
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fbfafc;
+  color: #5f5b66;
+  font-weight: 800;
+}
+.segment.active {
+  border-color: rgba(183,132,204,.55);
+  background: var(--brand-soft);
+  color: #8f54a5;
+}
+.switch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.switch-row:first-child { border-top: 0; }
+.switch-copy strong {
+  display: block;
+  font-size: 14px;
+}
+.switch-copy span {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.switch {
+  width: 46px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  background: #d7d3dc;
+  position: relative;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  left: 2px;
+  top: 2px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0,0,0,.16);
+  transition: transform .16s ease;
+}
+.switch.on {
+  background: var(--brand);
+}
+.switch.on::after {
+  transform: translateX(20px);
+}
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.settings-save {
+  height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--brand);
+  color: #fff;
+  font-weight: 900;
+}
+.settings-ghost {
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fff;
+  color: #5f5b66;
+  font-weight: 800;
+}
+.memory-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  gap: 18px;
+}
+.memory-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+}
+.memory-eyebrow {
+  color: #8f54a5;
+  font-size: 13px;
+  font-weight: 800;
+}
+.memory-hero h2 {
+  margin: 6px 0 0;
+  font-size: 24px;
+  letter-spacing: 0;
+}
+.memory-hero p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.memory-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(116px, 1fr));
+  gap: 10px;
+}
+.memory-stat {
+  min-width: 116px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #faf9fc;
+  border: 1px solid var(--line);
+}
+.memory-stat b {
+  display: block;
+  font-size: 18px;
+  color: var(--ink);
+}
+.memory-stat span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.memory-section {
+  padding: 18px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+}
+.memory-section-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.memory-section-title {
+  font-size: 17px;
+  font-weight: 900;
+}
+.memory-section-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.memory-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+.memory-box {
+  min-height: 112px;
+  padding: 14px;
+  border-radius: 15px;
+  background: #fbfafc;
+  border: 1px solid var(--line);
+}
+.memory-box strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #8f54a5;
+  font-size: 13px;
+}
+.memory-box p {
+  margin: 0;
+  color: #3d3b42;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.memory-timeline {
+  display: grid;
+  gap: 10px;
+}
+.memory-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding: 12px;
+  border-radius: 14px;
+  background: #fbfafc;
+  border: 1px solid var(--line);
+}
+.memory-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.memory-row-title {
+  font-weight: 800;
+  font-size: 13px;
+}
+.memory-row-text {
+  margin-top: 4px;
+  color: #4b4950;
+  font-size: 13px;
+  line-height: 1.58;
+}
+.memory-row-tag {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.memory-empty {
+  padding: 26px;
+  border-radius: 16px;
+  background: #fbfafc;
+  border: 1px dashed #d8d2df;
+  color: var(--muted);
+  text-align: center;
+  font-size: 13px;
+}
+.memory-insight-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(240px, .8fr);
+  gap: 14px;
+}
+.memory-chart {
+  min-height: 168px;
+  padding: 14px;
+  border-radius: 15px;
+  background: #fbfafc;
+  border: 1px solid var(--line);
+}
+.memory-chart-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.heat-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  margin-top: 18px;
+  align-items: end;
+}
+.heat-day {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+.heat-bar {
+  width: 100%;
+  max-width: 36px;
+  min-height: 8px;
+  border-radius: 999px;
+  background: #ede9f1;
+}
+.memory-growth {
+  height: 100px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+}
+.growth-bar {
+  flex: 1;
+  min-width: 8px;
+  border-radius: 7px 7px 4px 4px;
+  background: linear-gradient(180deg, #c093d4, #7ea8ff);
+  transition: height .25s ease;
+}
+.schedule-list {
+  display: grid;
+  gap: 9px;
+}
+.schedule-item {
+  padding: 12px;
+  border-radius: 14px;
+  background: #fbfafc;
+  border: 1px solid var(--line);
+}
+.schedule-item strong {
+  display: block;
+  font-size: 13px;
+}
+.schedule-item span {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.memory-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 9px;
+  flex-wrap: wrap;
+}
+.memory-action {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #6f6f75;
+  font-size: 12px;
+}
+.memory-action:hover {
+  border-color: rgba(183,132,204,.5);
+  color: #8f54a5;
+  background: var(--brand-soft);
+}
+.msg {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+  margin-bottom: 16px;
+}
 .msg.mine { justify-content: flex-end; }
-.msg .m-avatar { width: 36px; height: 36px; border-radius: 6px; flex-shrink: 0; overflow: hidden; background: #eee; }
-.msg .m-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.msg.theirs .m-avatar { margin-right: 8px; }
-.msg.mine .m-avatar { margin-left: 8px; order: 1; }
-.msg .bubble { max-width: 72%; padding: 10px 14px; border-radius: 12px; font-size: 15px; line-height: 1.6; word-break: break-word; position: relative; }
-.msg.theirs .bubble { background: #fff; color: #191919; border-top-left-radius: 4px; box-shadow: 0 1px 1px rgba(0,0,0,0.06); }
-.msg.mine .bubble { background: #95ec69; color: #191919; border-top-right-radius: 4px; box-shadow: 0 1px 1px rgba(0,0,0,0.06); }
-.msg .bubble .btime { font-size: 10px; color: #bbb; margin-top: 4px; text-align: right; }
-.msg .bubble .sticker { font-size: 56px; display: block; text-align: center; padding: 6px 0; line-height: 1.2; }
-.voice-bubble { display: flex; align-items: center; gap: 6px; cursor: pointer; min-width: 100px; padding: 2px 0; }
-.voice-bubble .v-icon { font-size: 22px; }
-.voice-bubble .v-wave { flex: 1; height: 20px; display: flex; align-items: center; gap: 2px; }
-.voice-bubble .v-wave .v-bar { width: 3px; background: #999; border-radius: 2px; }
-.msg.mine .voice-bubble .v-wave .v-bar { background: #333; }
-.voice-bubble .v-dur { font-size: 11px; color: #999; min-width: 30px; }
-.msg.mine .voice-bubble .v-dur { color: #555; }
-.voice-bubble.playing .v-icon { animation: vPulse 0.6s infinite; }
-.audio-text { font-size: 11px; color: #999; margin-top: 6px; line-height: 1.4; }
-@keyframes vPulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
-.sys-msg { text-align: center; margin: 20px 0; font-size: 12px; color: #999; }
-.sys-msg span { background: #f0f0f0; padding: 4px 12px; border-radius: 4px; }
-#emptyState { flex: 1; display: flex; align-items: center; justify-content: center; color: #bbb; font-size: 16px; flex-direction: column; gap: 8px; }
-#emptyState .empty-icon { font-size: 48px; }
-#inputArea { border-top: 1px solid #e8e8e8; padding: 8px 14px; background: #fff; flex-shrink: 0; display: none; }
+.msg.mine .m-avatar { order: 2; }
+.m-avatar { width: 34px; height: 34px; border-radius: 13px; flex-shrink: 0; }
+.bubble {
+  max-width: min(72%, 640px);
+  padding: 10px 13px;
+  border-radius: 12px;
+  line-height: 1.65;
+  font-size: 15px;
+  word-break: break-word;
+}
+.msg.theirs .bubble {
+  background: var(--theirs);
+  border-bottom-left-radius: 4px;
+}
+.msg.mine .bubble {
+  background: var(--mine);
+  color: white;
+  border-bottom-right-radius: 4px;
+}
+.btime {
+  margin-top: 5px;
+  text-align: right;
+  font-size: 10px;
+  opacity: .55;
+}
+.voice-bubble {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+  cursor: pointer;
+}
+.v-wave { flex: 1; height: 22px; display: flex; align-items: center; gap: 3px; }
+.v-bar { width: 3px; border-radius: 99px; background: currentColor; opacity: .55; }
+.audio-text { margin-top: 7px; font-size: 12px; opacity: .72; }
+.sys-msg { text-align: center; margin: 16px 0; color: #9aa0ba; font-size: 12px; }
+.sys-msg span { display: inline-block; padding: 5px 12px; border-radius: 999px; background: rgba(255,255,255,.78); }
+
+#emptyState {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+.empty-icon {
+  width: 76px;
+  height: 76px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  color: white;
+  font-size: 30px;
+  background: var(--brand);
+}
+
+#inputArea {
+  display: none;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line);
+  background: #fff;
+}
 #inputArea.show { display: block; }
-.input-row { display: flex; gap: 8px; align-items: flex-end; }
-.sticker-btn { background: none; border: none; font-size: 22px; cursor: pointer; color: #666; padding: 6px 4px; line-height: 1; }
-textarea#input { flex: 1; border: none; border-radius: 8px; padding: 10px 12px; font-size: 15px; font-family: inherit; resize: none; outline: none; background: #f7f7f7; max-height: 100px; line-height: 1.5; }
-.send-btn { padding: 8px 20px; background: #07c160; color: #fff; border: none; border-radius: 8px; font-size: 15px; cursor: pointer; font-weight: 500; white-space: nowrap; }
-.send-btn:hover { background: #06ad56; }
-.send-btn:disabled { background: #ccc; cursor: not-allowed; }
-.sticker-panel { display: none; padding: 10px; border-top: 1px solid #e8e8e8; background: #f7f7f7; flex-wrap: wrap; gap: 6px; max-height: 200px; overflow-y: auto; }
-.sticker-panel.show { display: flex; }
-.sticker-item { width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; font-size: 24px; cursor: pointer; border-radius: 8px; }
-.sticker-item:hover { background: #e8e8e8; }
-.sticker-item img { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; }
-.gift-panel { display: none; background: #fff; border-top: 1px solid #e8e8e8; padding: 6px 10px; z-index: 10; gap: 4px; }
-.gift-panel.show { display: flex; flex-wrap: wrap; }
-.gift-panel .gift-item { padding: 6px 12px; font-size: 12px; cursor: pointer; border-radius: 14px; background: #f0f0f0; color: #333; }
-.gift-panel .gift-item:hover { background: #e0e0e0; }
-.import-menu { display: none; position: absolute; top: 100%; right: 0; background: #fff; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12); z-index: 100; min-width: 140px; overflow: hidden; margin-top: 4px; }
+.input-row { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 10px; align-items: center; }
+.sticker-btn {
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  color: #6f6f75;
+  display: grid;
+  place-items: center;
+}
+.sticker-btn:hover { background: #f7f6fa; color: #8f54a5; }
+textarea#input {
+  min-height: 38px;
+  max-height: 110px;
+  resize: none;
+  outline: none;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 9px 14px;
+  background: #faf9fc;
+  color: var(--ink);
+}
+textarea#input:focus { border-color: rgba(183,132,204,.48); background: #fff; }
+.send-btn {
+  height: 38px;
+  padding: 0 18px;
+  color: white;
+  font-weight: 800;
+  background: var(--brand);
+}
+.sticker-panel, .gift-panel {
+  display: none;
+  padding: 8px 0 14px;
+}
+.sticker-panel.show { display: flex; gap: 8px; flex-wrap: wrap; }
+.gift-panel.show {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(72px, 1fr));
+  gap: 14px 18px;
+}
+.sticker-item, .gift-item {
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+  padding: 8px 6px;
+  cursor: pointer;
+  color: #6f6f75;
+  font-size: 12px;
+  text-align: center;
+}
+.gift-item {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+}
+.gift-icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: #fbfafc;
+}
+.gift-item:hover .gift-icon { border-color: rgba(183,132,204,.42); color: #8f54a5; }
+.gift-item.disabled { opacity: .38; cursor: not-allowed; }
+
+#insightPanel {
+  display: none;
+  border-radius: 24px;
+  padding: 18px;
+  overflow-y: auto;
+}
+.panel-title {
+  font-size: 13px;
+  color: #6f76a0;
+  font-weight: 900;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.profile-card {
+  margin-top: 12px;
+  padding: 16px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: var(--shadow-soft);
+}
+.profile-card h2 { margin: 0; font-size: 22px; }
+.profile-card p { margin: 7px 0 0; color: var(--muted); line-height: 1.5; font-size: 13px; }
+.metric-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+.metric {
+  padding: 12px;
+  border-radius: 17px;
+  background: linear-gradient(135deg, #f7f6ff, #fff3f8);
+}
+.metric b { display: block; font-size: 18px; color: #554bd4; }
+.metric span { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.memory-list { display: grid; gap: 9px; margin-top: 12px; }
+.memory-card {
+  padding: 12px;
+  border-radius: 17px;
+  background: rgba(255,255,255,.72);
+  border: 1px solid var(--line);
+  color: #4a4e72;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.import-menu {
+  display: none;
+  position: absolute;
+  top: 48px;
+  right: 0;
+  z-index: 30;
+  width: 176px;
+  padding: 8px;
+  border-radius: 17px;
+  background: #fff;
+  box-shadow: var(--shadow);
+}
 .import-menu.show { display: block; }
-.import-menu .im-item { padding: 10px 14px; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
-.import-menu .im-item:hover { background: #f5f5f5; }
-.modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; }
+.im-item {
+  padding: 10px 11px;
+  border-radius: 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.im-item:hover { background: #f4f2ff; color: #554bd4; }
+
+.modal-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+  background: rgba(31,35,64,.32);
+  backdrop-filter: blur(8px);
+}
 .modal-overlay.show { display: flex; }
-.modal-box { background: #fff; border-radius: 12px; padding: 24px; width: 480px; max-width: 90vw; max-height: 80vh; overflow-y: auto; box-shadow: 0 8px 30px rgba(0,0,0,0.15); }
-.modal-box h2 { font-size: 18px; margin-bottom: 12px; }
-.modal-box label { display: block; font-size: 13px; color: #666; margin: 10px 0 4px; }
-.modal-box input[type="text"], .modal-box textarea, .modal-box input[type="file"] { width: 100%; padding: 10px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 14px; font-family: inherit; outline: none; }
-.modal-box textarea { min-height: 80px; resize: vertical; }
-.file-drop { border: 2px dashed #e0e0e0; border-radius: 8px; padding: 20px; text-align: center; color: #999; cursor: pointer; margin-top: 4px; }
-.file-drop:hover { border-color: #07c160; color: #07c160; }
-.file-drop.has-file { border-color: #07c160; background: #f0fdf4; }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
-.modal-actions button { padding: 8px 20px; border: none; border-radius: 8px; font-size: 14px; cursor: pointer; font-weight: 500; }
-.btn-primary { background: #07c160; color: #fff; }
-.btn-primary:hover { background: #06ad56; }
-.btn-secondary { background: #f0f0f0; color: #666; }
-.btn-secondary:hover { background: #e0e0e0; }
-.step-hint { font-size: 12px; color: #999; margin-bottom: 10px; }
-.progress-wrap { display: none; margin-top: 10px; }
+.modal-box {
+  width: min(520px, 92vw);
+  max-height: 82vh;
+  overflow-y: auto;
+  padding: 22px;
+  border-radius: 24px;
+  background: #fff;
+  box-shadow: var(--shadow);
+}
+.modal-box h2 { margin: 0 0 12px; }
+.modal-box label { display: block; margin: 12px 0 5px; color: var(--muted); font-size: 13px; }
+.modal-box input[type="text"], .modal-box textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 12px;
+  outline: none;
+}
+.file-drop {
+  padding: 18px;
+  border: 1px dashed rgba(108,92,231,.38);
+  border-radius: 17px;
+  color: #6f76a0;
+  background: #f8f7ff;
+  cursor: pointer;
+}
+.file-drop.has-file { color: #1f8d62; border-color: rgba(66,201,141,.45); background: #f2fff8; }
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+.modal-actions button { height: 38px; padding: 0 18px; font-weight: 800; }
+.btn-primary { color: white; background: var(--brand); }
+.btn-secondary { background: #f4f2ff; color: #554bd4; }
+.progress-wrap { display: none; margin-top: 12px; }
 .progress-wrap.show { display: block; }
-.progress-bar { width: 100%; height: 8px; background: #f0f0f0; border-radius: 4px; overflow: hidden; }
-.progress-bar .fill { height: 100%; background: #07c160; border-radius: 4px; transition: width 0.3s; width: 0%; }
-.progress-text { font-size: 12px; color: #666; margin-top: 4px; text-align: center; }
-@media (max-width: 700px) { #sidebar { width: 60px; min-width: 60px; } #sidebar .contact-item .c-info { display: none; } #sidebar .contact-item { justify-content: center; } #btnNewContact { font-size: 20px; padding: 8px; } }
+.progress-bar { height: 8px; overflow: hidden; border-radius: 999px; background: #eeeaff; }
+.progress-bar .fill { width: 0; height: 100%; border-radius: inherit; background: var(--brand); }
+.progress-text { margin-top: 6px; color: var(--muted); font-size: 12px; text-align: center; }
+.diagnostic-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin: 12px 0;
+}
+.diagnostic-stat {
+  padding: 10px;
+  border-radius: 14px;
+  background: #f7f6ff;
+  color: var(--muted);
+  font-size: 12px;
+}
+.diagnostic-stat b {
+  display: block;
+  margin-bottom: 2px;
+  color: #554bd4;
+  font-size: 18px;
+}
+.diagnostic-list {
+  display: grid;
+  gap: 8px;
+}
+.diagnostic-item {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255,255,255,.78);
+  font-size: 12px;
+  color: #4a4e72;
+}
+.diagnostic-item strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.diagnostic-meta {
+  margin-top: 5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.diagnostic-empty {
+  padding: 16px;
+  border-radius: 14px;
+  background: #f8f7ff;
+  color: var(--muted);
+  text-align: center;
+}
+
+@media (max-width: 1050px) {
+  #app { grid-template-columns: 246px 1fr; }
+  #insightPanel { display: none; }
+}
+@media (max-width: 760px) {
+  #app { grid-template-columns: 1fr; padding: 10px; }
+  #sidebar { display: none; }
+  .bubble { max-width: 86%; }
+  .memory-hero { grid-template-columns: 1fr; }
+  .memory-summary { grid-template-columns: 1fr; }
+  .memory-insight-grid { grid-template-columns: 1fr; }
+  .settings-grid { grid-template-columns: 1fr; }
+  .settings-profile { grid-template-columns: 64px 1fr; }
+  .settings-actions { justify-content: stretch; }
+  .settings-actions button { flex: 1; }
+}
 </style>
+<link rel="stylesheet" href="/assets/chat-app-v08.css?v=0.8.2">
 </head>
 <body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute;overflow:hidden">
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 2 1.6-4.8A8 8 0 1 1 21 12Z"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4.5 8 7.5 4 7.5-4"/><path d="M12 12v8"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
+  <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 10h.01M15.5 10h.01M8 14a5 5 0 0 0 8 0"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.2a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.8.7A2 2 0 0 1 22 16.9Z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 0 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.3a2 2 0 0 1-4 0V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1A2 2 0 1 1 4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H2.7a2 2 0 0 1 0-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7A2 2 0 0 1 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6v-.3a2 2 0 0 1 4 0V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1A2 2 0 1 1 19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.3a2 2 0 0 1 0 4H21a1.7 1.7 0 0 0-1.6 1Z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m8 13 3-3 8 8"/><path d="m3 17 5-5 4 4"/><circle cx="8" cy="9" r="1.2"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M7 7h2l1.5-2h3L15 7h2a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3Z"/><circle cx="12" cy="13" r="3"/></symbol>
+  <symbol id="i-bg" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="7" width="12" height="10" rx="2"/><path d="m15 11 5-3v8l-5-3Z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 5.6a5.5 5.5 0 0 0-7.8 0L12 6.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 22l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8Z"/></symbol>
+  <symbol id="i-mood" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 10h.01M15.5 10h.01M8 16c1.3-1 2.6-1.5 4-1.5s2.7.5 4 1.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14.9 4"/><path d="M4 12a8 8 0 0 1 14.9-4"/><path d="M18 4v4h-4M6 20v-4h4"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+</svg>
 <div id="app">
-  <div id="sidebar">
-    <div class="sidebar-header">联系人 <span class="badge" id="contactCount">0</span></div>
-    <div id="contactList"></div>
-    <button id="btnNewContact">+ 新建联系人</button>
-    <div class="sidebar-user" id="sidebarUser" title="点击换头像">
-      <div class="u-avatar"><img id="sidebarAvatar" src="/avatar/user" onerror="this.style.display='none';this.parentElement.textContent='我'"></div>
-      <div><div class="u-name">我</div><div class="u-hint">点击换头像</div></div>
-      <input type="file" id="avatarFileInput" accept="image/*" style="display:none">
+  <aside id="sidebar">
+    <div class="brand">
+      <div class="brand-mark"><img src="/assets/lingxi-logo.svg" alt="灵犀"></div>
+      <h1>灵犀</h1>
+      <button class="h-btn" id="btnCloseContacts" type="button" aria-label="关闭角色列表"><svg class="icon"><use href="#i-back"></use></svg></button>
     </div>
-  </div>
-  <div id="mainArea">
-    <div id="chatHeader" style="display:none;">
+    <nav class="side-nav" aria-label="主导航">
+      <button class="nav-item active" type="button" data-view="chat"><svg class="icon"><use href="#i-chat"></use></svg><span>聊天</span></button>
+      <button class="nav-item" type="button" data-view="memory"><svg class="icon"><use href="#i-box"></use></svg><span>记忆</span></button>
+      <button class="nav-item" type="button" data-view="settings"><svg class="icon"><use href="#i-settings"></use></svg><span>设置</span></button>
+    </nav>
+    <div class="side-tools">
+      <button class="tool-btn primary" id="btnNewContact">新角色</button>
+      <button class="tool-btn" id="btnRefresh">刷新</button>
+    </div>
+    <div id="contactList" aria-label="角色列表"></div>
+    <button class="sidebar-user" id="sidebarUser" type="button" title="更换我的头像">
+      <div class="u-avatar"><img id="sidebarAvatar" src="/avatar/user" alt=""></div>
+      <div><div class="u-name">我</div><div class="u-hint">点击更换头像</div></div>
+    </button>
+    <input type="file" id="avatarFileInput" accept="image/*" style="display:none">
+  </aside>
+
+  <main id="mainArea">
+    <header id="chatHeader">
+      <button class="h-btn" id="btnMobileContacts" type="button" title="选择角色" aria-label="选择角色"><svg class="icon"><use href="#i-back"></use></svg></button>
       <div class="h-avatar"><img id="hAvatar" src="" alt=""></div>
       <div class="h-info"><div class="h-name" id="hName"></div><div class="h-status" id="hStatus">在线</div></div>
       <div class="h-actions">
-        <button class="h-btn" id="btnVoiceToggle" title="语音模式">🔇</button>
-        <button class="h-btn" id="btnImport">⚙️</button>
+        <button class="h-btn" id="btnCall" type="button" title="语音通话" aria-label="语音通话"><svg class="icon"><use href="#i-phone"></use></svg></button>
+        <button class="h-btn" id="btnImport" title="角色设置" aria-label="角色设置"><svg class="icon"><use href="#i-settings"></use></svg></button>
+        <button class="h-btn" id="btnHeaderMore" title="更多" aria-label="更多" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-more"></use></svg></button>
         <div class="import-menu" id="importMenu">
-          <div class="im-item" data-action="persona">📄 修改人设</div>
-          <div class="im-item" data-action="avatar">🖼 更换头像</div>
+          <button class="im-item" type="button" data-action="persona">导入人设</button>
+          <button class="im-item" type="button" data-action="history">导入聊天记录</button>
+          <button class="im-item" type="button" data-action="voice-train">训练声音</button>
+          <button class="im-item" type="button" data-action="avatar">更换头像</button>
+          <button class="im-item" type="button" data-action="diagnostics">运行诊断</button>
         </div>
       </div>
-    </div>
-    <div id="messages"></div>
-    <div id="emptyState"><div class="empty-icon">💕</div><div>选一个联系人开始聊天</div></div>
-    <div id="inputArea">
+    </header>
+    <div class="connection-banner" id="connectionBanner" role="status"><span id="connectionText">正在重新连接</span><button id="connectionRetry" type="button">重试</button></div>
+    <section id="statusBar" aria-hidden="true">
+      <div class="sb-item"><span class="sb-label">心情</span><span class="sb-mood" id="sbMood">--</span></div>
+      <div class="sb-item"><span class="sb-label">状态</span><span id="sbSchedule">在线</span></div>
+      <div class="sb-item"><span class="sb-label">语音</span><span id="sbVoice">原声缓存就绪</span></div>
+      <div class="sb-item"><span class="sb-label">模式</span><span id="sbReplyMode">正常作息</span></div>
+    </section>
+    <section id="messages" aria-live="polite" aria-label="聊天消息"></section>
+    <section id="memoryWorkspace">
+      <div class="memory-shell">
+        <section class="memory-hero">
+          <div>
+            <h2 id="memoryPageTitle">记忆盒子</h2>
+          </div>
+          <div class="memory-summary">
+            <div class="memory-stat"><b id="memoryStatCount">--</b><span>可用记忆</span></div>
+            <div class="memory-stat"><b id="memoryStatUpdated">--</b><span>最近整理</span></div>
+            <div class="memory-stat"><b id="memoryStatRelation">长期</b><span>关系状态</span></div>
+          </div>
+        </section>
+        <section class="memory-section">
+          <div class="memory-section-head">
+            <div class="memory-section-title">她现在记得的事</div>
+            <div class="memory-section-note">按关系含义分组</div>
+          </div>
+          <div class="memory-grid" id="memoryGroupGrid">
+            <div class="memory-empty">选择角色后会显示共同经历、偏好、情绪线索和约定。</div>
+          </div>
+        </section>
+        <section class="memory-insight-grid">
+          <div class="memory-section">
+            <div class="memory-section-head">
+              <div class="memory-section-title">关系趋势</div>
+              <div class="memory-section-note">最近 7 天</div>
+            </div>
+            <div class="memory-chart">
+              <div class="memory-chart-title"><span>聊天热度</span><span id="memoryHeatHint">按消息数量估算</span></div>
+              <div class="heat-grid" id="memoryHeatGrid"></div>
+              <div class="memory-chart-title" style="margin-top:18px;"><span>记忆增长</span><span id="memoryGrowthHint">按可用记忆估算</span></div>
+              <div class="memory-growth" id="memoryGrowthGrid"></div>
+            </div>
+          </div>
+          <div class="memory-section">
+            <div class="memory-section-head">
+              <div class="memory-section-title">日程表</div>
+              <div class="memory-section-note">从约定里提取</div>
+            </div>
+            <div class="schedule-list" id="memoryScheduleList">
+              <div class="memory-empty">暂无日程</div>
+            </div>
+          </div>
+        </section>
+        <section class="memory-section">
+          <div class="memory-section-head">
+            <div class="memory-section-title">最近记忆</div>
+            <div class="memory-section-note">聊天和语音会持续补充</div>
+          </div>
+          <div class="memory-timeline" id="memoryTimeline">
+            <div class="memory-empty">还没有可展示的最近记忆。</div>
+          </div>
+        </section>
+      </div>
+    </section>
+    <section id="characterWorkspace">
+      <div class="settings-shell">
+        <section class="settings-card">
+          <div class="settings-profile">
+            <div class="settings-avatar"><img id="settingsAvatar" src="" alt=""></div>
+            <div>
+              <div class="settings-name" id="settingsDisplayName">角色设置</div>
+              <div class="settings-sub" id="settingsDisplaySub">调整她在聊天和语音里的表现。</div>
+            </div>
+            <button class="settings-ghost" id="settingsAvatarBtn" type="button">更换头像</button>
+          </div>
+        </section>
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <div class="settings-title">形象设置</div>
+            <div class="settings-note">昵称会在聊天里使用</div>
+          </div>
+          <div class="settings-grid">
+            <div class="settings-field"><label for="settingsName">昵称</label><input id="settingsName" maxlength="24"></div>
+            <div class="settings-field"><label for="settingsGender">性别</label><select id="settingsGender"><option value="">不设置</option><option value="女">女生</option><option value="男">男生</option><option value="其他">其他</option></select></div>
+            <div class="settings-field"><label for="settingsOccupation">身份</label><input id="settingsOccupation" maxlength="40" placeholder="例如：大学生、设计师、咨询师"></div>
+            <div class="settings-field"><label for="settingsMbti">MBTI</label><input id="settingsMbti" maxlength="12" placeholder="例如：ISFP"></div>
+            <div class="settings-field" style="grid-column:1/-1;"><label for="settingsDesc">一句话印象</label><input id="settingsDesc" maxlength="120" placeholder="她给人的第一感觉"></div>
+          </div>
+        </section>
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <div class="settings-title">音色</div>
+            <div class="settings-note" id="settingsVoiceStatus">读取中</div>
+          </div>
+          <div class="settings-grid">
+            <div class="settings-field">
+              <label>语音消息</label>
+              <div class="segmented" id="voiceModeSegments">
+                <button class="segment" type="button" data-value="off">关闭</button>
+                <button class="segment" type="button" data-value="random">随机</button>
+                <button class="segment" type="button" data-value="all">全开</button>
+              </div>
+            </div>
+            <div class="settings-field">
+              <label>回复速度</label>
+              <div class="segmented" id="replyModeSegments">
+                <button class="segment" type="button" data-value="schedule">正常</button>
+                <button class="segment" type="button" data-value="instant">秒回</button>
+                <button class="segment" type="button" data-value="quiet">安静</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <div class="settings-title">对话设置</div>
+            <div class="settings-note">控制她的主动性和表达形式</div>
+          </div>
+          <div class="switch-row">
+            <div class="switch-copy"><strong>主动对话</strong><span>她会根据作息、记忆和关系状态主动找你。</span></div>
+            <button class="switch" id="settingsProactive" type="button" aria-label="主动对话"></button>
+          </div>
+          <div class="switch-row">
+            <div class="switch-copy"><strong>心理活动</strong><span>默认关闭，避免消息像小说旁白。</span></div>
+            <button class="switch" id="settingsInnerThought" type="button" aria-label="心理活动"></button>
+          </div>
+          <div class="switch-row">
+            <div class="switch-copy"><strong>表情包</strong><span>允许在合适的时候使用已导入的表情包。</span></div>
+            <button class="switch" id="settingsStickers" type="button" aria-label="表情包"></button>
+          </div>
+        </section>
+        <details class="settings-advanced" hidden>
+          <summary>高级表达设置</summary>
+        <section class="settings-card">
+          <div class="settings-card-head">
+            <div class="settings-title">风格系统</div>
+            <div class="settings-note">保存到角色设置，后续会接入提示词</div>
+          </div>
+          <div class="settings-field">
+            <label>风格</label>
+            <div class="segmented" id="styleSegments">
+              <button class="segment" type="button" data-value="gentle">温柔型</button>
+              <button class="segment" type="button" data-value="knowing">知心型</button>
+              <button class="segment" type="button" data-value="coquettish">撒娇型</button>
+            </div>
+          </div>
+          <div class="settings-field" style="margin-top:14px;">
+            <label for="settingsCustomStyle">自定义风格</label>
+            <textarea id="settingsCustomStyle" maxlength="800" placeholder="可以写她说话的边界、语气、雷区和关系习惯。"></textarea>
+          </div>
+        </section>
+        </details>
+        <div class="settings-actions">
+          <button class="settings-ghost" id="settingsDeleteChar" type="button" style="color:var(--danger);border-color:var(--danger);">删除角色</button>
+          <button class="settings-ghost" id="settingsImportPersona" type="button">导入人设</button>
+          <button class="settings-ghost" id="settingsTrainVoice" type="button">训练声音</button>
+          <button class="settings-save" id="settingsSaveBtn" type="button">保存设置</button>
+        </div>
+      </div>
+    </section>
+    <section id="emptyState"><div class="empty-icon">✦</div><div>选择一个角色，开始长期陪伴。</div></section>
+    <footer id="inputArea">
       <div class="sticker-panel" id="stickerPanel"></div>
       <div class="gift-panel" id="giftPanel">
-        <div class="gift-item" data-action="stickers">😊 送表情包</div>
-        <div class="gift-item" data-action="voice">🎤 送语音包</div>
-        <div class="gift-item" data-action="voice-train">🎙 训练声音</div>
-        <div class="gift-item" data-action="history">💬 导聊天记录</div>
+        <button class="gift-item" type="button" data-action="album"><span class="gift-icon"><svg class="icon"><use href="#i-image"></use></svg></span><span>相册</span></button>
+        <button class="gift-item" type="button" data-action="camera"><span class="gift-icon"><svg class="icon"><use href="#i-camera"></use></svg></span><span>相机</span></button>
+        <button class="gift-item" type="button" data-action="background"><span class="gift-icon"><svg class="icon"><use href="#i-bg"></use></svg></span><span>背景</span></button>
+        <button class="gift-item" type="button" data-action="call"><span class="gift-icon"><svg class="icon"><use href="#i-phone"></use></svg></span><span>通话</span></button>
+        <button class="gift-item disabled" type="button" data-action="video" disabled><span class="gift-icon"><svg class="icon"><use href="#i-video"></use></svg></span><span>视频通话</span></button>
+        <button class="gift-item" type="button" data-action="feed"><span class="gift-icon"><svg class="icon"><use href="#i-heart"></use></svg></span><span>投喂</span></button>
+        <button class="gift-item" type="button" data-action="mood-play"><span class="gift-icon"><svg class="icon"><use href="#i-mood"></use></svg></span><span>情绪玩法</span></button>
+        <button class="gift-item" type="button" data-action="new-chat"><span class="gift-icon"><svg class="icon"><use href="#i-refresh"></use></svg></span><span>新对话</span></button>
       </div>
       <div class="input-row">
-        <button class="sticker-btn" id="stickerToggle">😊</button>
-        <button class="sticker-btn" id="giftBtn" title="送她">📎</button>
-        <button class="sticker-btn" id="voiceRecordBtn" title="按住说话">🎤</button>
-        <textarea id="input" rows="1" placeholder="说点什么..." maxlength="500"></textarea>
-        <button class="send-btn" id="sendBtn">发送</button>
+        <button class="sticker-btn" id="voiceRecordBtn" title="按住说话" aria-label="按住说话"><svg class="icon"><use href="#i-mic"></use></svg></button>
+        <textarea id="input" rows="1" placeholder="和她说点什么..." maxlength="500"></textarea>
+        <button class="sticker-btn" id="stickerToggle" title="表情" aria-label="表情"><svg class="icon"><use href="#i-smile"></use></svg></button>
+        <button class="sticker-btn" id="giftBtn" title="更多功能" aria-label="更多功能"><svg class="icon"><use href="#i-plus"></use></svg></button>
+        <button class="send-btn" id="sendBtn" type="button">发送</button>
       </div>
-    </div>
-  </div>
+    </footer>
+    <nav class="mobile-nav" id="mobileNav" aria-label="移动端导航">
+      <button type="button" class="active" data-view="chat">聊天</button>
+      <button type="button" data-view="memory">记忆</button>
+      <button type="button" data-view="settings">设置</button>
+    </nav>
+  </main>
+
+  <aside id="insightPanel">
+    <div class="panel-title">角色状态</div>
+    <section class="profile-card">
+      <h2 id="panelName">未选择角色</h2>
+      <p id="panelDesc">选择角色后，这里会显示她的状态、语音能力和真正能用于对话的长期记忆。</p>
+      <div class="metric-grid">
+        <div class="metric"><b id="panelMood">--</b><span>当前情绪</span></div>
+        <div class="metric"><b id="panelVoice">原声</b><span>语音通话</span></div>
+        <div class="metric"><b id="panelMemoryCount">--</b><span>记忆规模</span></div>
+        <div class="metric"><b id="panelRelation">长期</b><span>关系模式</span></div>
+      </div>
+    </section>
+    <section class="profile-card">
+      <div class="panel-title">可用记忆</div>
+      <div class="memory-list" id="memoryList">
+        <div class="memory-card">还没有加载记忆。</div>
+      </div>
+    </section>
+  </aside>
 </div>
-<div class="modal-overlay" id="modalNewContact">
-  <div class="modal-box">
-    <h2>新建联系人</h2>
-    <label>角色名</label><input type="text" id="ncName" placeholder="例如：小美" maxlength="20">
-    <label>描述（可选）</label><input type="text" id="ncDesc" placeholder="例如：大二学生，设计专业" maxlength="100">
-    <label>人设文件（可选 .md/.txt）</label><div class="file-drop" id="ncPersonaDrop">点击选文件</div><input type="file" id="ncPersonaFile" accept=".md,.txt" style="display:none">
-    <label>聊天记录（可选 .txt/.json）</label><div class="file-drop" id="ncHistoryDrop">点击选文件</div><input type="file" id="ncHistoryFile" accept=".txt,.json" style="display:none">
+
+<div class="modal-overlay" id="modalNewContact" role="dialog" aria-modal="true" aria-labelledby="newContactTitle">
+  <div class="modal-box" tabindex="-1">
+    <h2 id="newContactTitle">新建角色</h2>
+    <label for="ncName">角色名</label><input type="text" id="ncName" maxlength="20" placeholder="例如：小瓜">
+    <label for="ncDesc">描述</label><input type="text" id="ncDesc" maxlength="100" placeholder="例如：温柔、会照顾人、喜欢跳舞">
+    <label id="ncPersonaLabel">人设文件，可选</label><button class="file-drop" type="button" id="ncPersonaDrop" aria-labelledby="ncPersonaLabel">选择 .md / .txt 文件</button><input type="file" id="ncPersonaFile" accept=".md,.txt" style="display:none">
+    <label id="ncHistoryLabel">聊天记录，可选</label><button class="file-drop" type="button" id="ncHistoryDrop" aria-labelledby="ncHistoryLabel">选择 .txt / .json 文件</button><input type="file" id="ncHistoryFile" accept=".txt,.json" style="display:none">
     <div class="progress-wrap" id="ncProgress"><div class="progress-bar"><div class="fill" id="ncProgressFill"></div></div><div class="progress-text" id="ncProgressText"></div></div>
-    <div class="modal-actions"><button class="btn-secondary" onclick="closeModal('modalNewContact')">取消</button><button class="btn-primary" id="ncCreateBtn" onclick="createCharacter()">创建</button></div>
+    <div class="modal-actions"><button class="btn-secondary" type="button" data-close-modal="modalNewContact">取消</button><button class="btn-primary" type="button" id="ncCreateBtn">创建</button></div>
   </div>
 </div>
-<div class="modal-overlay" id="modalImport">
-  <div class="modal-box">
-    <h2 id="importTitle">导入</h2><p class="step-hint" id="importHint"></p>
-    <div class="file-drop" id="importDrop">点击选文件</div><input type="file" id="importFileInput" style="display:none" accept="*/*" multiple>
-    <div id="importExtra" style="display:none;"><label>关键词（逗号分隔）</label><input type="text" id="importKeywords" placeholder="例如：晚安,早安,哈哈"></div>
-    <div id="importPreview" style="display:none;margin-top:8px;padding:8px;background:#f7f7f7;border-radius:6px;font-size:12px;color:#666;"></div>
+
+<div class="modal-overlay" id="modalImport" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+  <div class="modal-box" tabindex="-1">
+    <h2 id="importTitle">导入</h2>
+    <p id="importHint" style="color:var(--muted);margin:0 0 12px;font-size:13px;"></p>
+    <button class="file-drop" type="button" id="importDrop">选择文件</button><input type="file" id="importFileInput" style="display:none" accept="*/*" multiple>
+    <label for="importKeywords" id="importExtraLabel" style="display:none;">参考文本，用 | 分隔多段</label>
+    <input type="text" id="importKeywords" style="display:none;" placeholder="可填每段原声的文字，使用 | 分隔">
+    <div id="importPreview" style="display:none;margin-top:10px;color:var(--muted);font-size:13px;"></div>
     <div class="progress-wrap" id="importProgressWrap"><div class="progress-bar"><div class="fill" id="importProgressFill"></div></div><div class="progress-text" id="importProgressText"></div></div>
-    <div class="modal-actions"><button class="btn-secondary" onclick="closeModal('modalImport')">取消</button><button class="btn-primary" id="importConfirmBtn" onclick="confirmImport()">导入</button></div>
+    <div class="modal-actions"><button class="btn-secondary" type="button" data-close-modal="modalImport">取消</button><button class="btn-primary" type="button" id="importConfirmBtn">导入</button></div>
   </div>
 </div>
 
+<div class="modal-overlay" id="modalDiagnostics" role="dialog" aria-modal="true" aria-labelledby="diagnosticsTitle">
+  <div class="modal-box" tabindex="-1">
+    <h2 id="diagnosticsTitle">语音与服务诊断</h2>
+    <p style="color:var(--muted);margin:0;">这里用于排查麦克风、语音识别和生成状态，不会改变聊天内容。</p>
+    <div id="diagnosticContent" class="diagnostic-empty">等待诊断。</div>
+    <div class="modal-actions"><button class="btn-secondary" type="button" data-close-modal="modalDiagnostics">关闭</button></div>
+  </div>
+</div>
+
+<div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
+<div class="voice-context-menu" id="voiceContextMenu" role="menu" hidden>
+  <button type="button" id="voiceContextTranscribe" role="menuitem"><span class="voice-context-icon">文</span><span>语音转文字</span></button>
+</div>
+
+<script src="/assets/lingxi-api.js?v=1.0.0"></script>
+<script src="/assets/natural-conversation-flow.js?v=1.0.0"></script>
 <script>
-// ===== State =====
-let characters = [], activeSlug = null, messageHistory = [], isWaiting = false;
-let proactiveInterval = null, statusInterval = null, contactRefreshInterval = null;
-let importAction = '', importFileData = null, importFiles = null;
-let pendingReplyTimer = null;
-let voiceMode = (localStorage.getItem('voiceMode')||'false') === 'true';
-let msgOffset = 0, msgTotal = 0, msgHasMore = false, lastMsgTime = 0;
-const MSG_PAGE_SIZE = 100;
-let unreadMap = {};
-
-// ===== WeChat emoji mapping =====
-const WECHAT_EMOJI = {};
-'[微笑]🙂 [撇嘴]😣 [色]😍 [发呆]😳 [得意]😎 [流泪]😭 [害羞]😊 [闭嘴]🤐 [睡]😴 [大哭]😭 [尴尬]😅 [发怒]😡 [调皮]😜 [呲牙]😁 [惊讶]😲 [难过]😔 [酷]😎 [冷汗]😰 [抓狂]😫 [吐]🤮 [偷笑]🤭 [可爱]🥰 [白眼]🙄 [傲慢]😤 [饥饿]🤤 [困]🥱 [惊恐]😱 [流汗]😓 [憨笑]😄 [悠闲]😌 [奋斗]💪 [疑问]🤔 [晕]😵 [衰]😞 [骷髅]💀 [再见]👋 [擦汗]😅 [坏笑]😏 [鄙视]😒 [委屈]🥺 [快哭了]🥺 [阴险]😈 [亲亲]😘 [吓]😨 [可怜]🥺 [猪头]🐷 [玫瑰]🌹 [凋谢]🥀 [嘴唇]💋 [爱心]❤️ [心碎]💔 [蛋糕]🎂 [闪电]⚡ [炸弹]💣 [太阳]☀️ [礼物]🎁 [拥抱]🤗 [强]👍 [弱]👎 [握手]🤝 [胜利]✌️ [抱拳]🙏 [拳头]👊 [爱你]🤟 [NO]🙅 [OK]🙆 [爱情]💑 [飞吻]😘 [怄火]😠 [激动]🤩 [开心]😄 [大笑]🤣 [生气]😠 [不爽]😕 [想你]💗 [好滴]👌 [敲打]🤛 [抠鼻]🤏 [鼓掌]👏 [左哼哼]😤 [右哼哼]😤 [哈欠]🥱 [阴险]😈 [吓]😨 [西瓜]🍉 [啤酒]🍺 [咖啡]☕ [饭]🍚 [月亮]🌙 [勾引]👉 [转圈]🔄 [发抖]🥶 [磕头]🙇 [跳绳]🪢 [街舞]💃 [献吻]😚'.replace(/\](\S)/g,']\t$1').split('\t').forEach(p => { const m = p.match(/\[(.+?)\](.+)/); if(m) WECHAT_EMOJI['['+m[1]+']'] = m[2]; });
-
-const BUILTIN_STICKERS = ['🥺💕','😭✨','💗🥰','😋🤭','😌💖','🫶💓','🥹🫣','😤😣','😊💝','💕✨','🥺🥺','😭😭','🐟💕','🌷🥺','💗🫶','🌟🥰','🍰😋','🐻💕','🌸✨','🌈💕','🦋💗','☕️🥺','🎀💕','💫🥹'];
+let characters = [];
+let activeSlug = null;
+let messageHistory = [];
+let activeChatRequest = null;
+let statusInterval = null;
+let importAction = '';
+let importFileData = null;
+let importFiles = null;
+let mediaRecorder = null;
+let audioChunks = [];
+let voiceMode = localStorage.getItem('voiceMode') === 'true';
+let replyMode = localStorage.getItem('replyMode') || 'schedule';
+let lastMsgTime = 0;
+let activeAudio = null;
+let currentView = 'chat';
+let lastMemoryData = null;
+let characterSettings = null;
+let activeModalOpener = null;
+let healthInterval = null;
+let activeVoiceContextNode = null;
+const MIC_ICON = '<svg class="icon"><use href="#i-mic"></use></svg>';
+const api = window.LingxiApi;
 
 const $ = id => document.getElementById(id);
-const contactList = $('contactList'), messagesEl = $('messages'), inputEl = $('input');
-const hAvatar = $('hAvatar'), hName = $('hName'), hStatus = $('hStatus');
-const stickerPanel = $('stickerPanel'), sendBtn = $('sendBtn'), chatHeader = $('chatHeader');
-const inputArea = $('inputArea'), emptyState = $('emptyState');
+const contactList = $('contactList');
+const messagesEl = $('messages');
+const inputEl = $('input');
+const sendBtn = $('sendBtn');
+const hAvatar = $('hAvatar');
+const hName = $('hName');
+const hStatus = $('hStatus');
+const chatHeader = $('chatHeader');
+const inputArea = $('inputArea');
+const emptyState = $('emptyState');
+const conversationFlow = window.LingxiConversationFlow.createController({
+  onBatchReady: batch => requestConversationReply(batch),
+  onInterrupt: () => {
+    activeChatRequest = null;
+  },
+});
 
-// ===== Helpers =====
-function escapeHtml(t) { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>'); }
-function mapWechatEmoji(t) { return t.replace(/\[[一-鿿a-zA-Z]{1,6}\]/g, m => WECHAT_EMOJI[m] || m); }
-function formatSmartTime(ts) {
-  if (!ts) return new Date().toTimeString().slice(0,5);
-  const d = new Date(ts); if (isNaN(d.getTime())) return new Date().toTimeString().slice(0,5);
-  const now = new Date(), time = d.toTimeString().slice(0,5);
-  const tdy = now.toDateString(), dy = d.toDateString();
-  const ydy = new Date(now.getFullYear(),now.getMonth(),now.getDate()-1).toDateString();
-  if (dy === tdy) return time;
-  if (dy === ydy) return '昨天 '+time;
-  return (d.getMonth()+1)+'/'+d.getDate()+' '+time;
+function createMessageId(role) {
+  const suffix = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  return `${activeSlug || 'character'}-${role}-${suffix}`;
 }
-function scrollBottom() { setTimeout(() => messagesEl.scrollTop = messagesEl.scrollHeight, 30); }
 
-// ===== API =====
+function draftKey() {
+  return activeSlug ? 'lingxi:draft:' + activeSlug : 'lingxi:draft:default';
+}
+
+function saveDraft() {
+  localStorage.setItem(draftKey(), inputEl.value);
+}
+
+function restoreDraft() {
+  inputEl.value = localStorage.getItem(draftKey()) || '';
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 118) + 'px';
+}
+
+function showToast(text, duration = 2800) {
+  const node = document.createElement('div');
+  node.className = 'toast';
+  node.textContent = text;
+  $('toastRegion').appendChild(node);
+  setTimeout(() => node.remove(), duration);
+}
+
+function setConnectionState(connected, text = '') {
+  $('connectionBanner').classList.toggle('show', !connected);
+  $('connectionText').textContent = text || '暂时连接不上灵犀';
+}
+
+async function checkHealth({ quiet = true } = {}) {
+  try {
+    await api.health();
+    setConnectionState(true);
+    return true;
+  } catch (error) {
+    setConnectionState(false, '连接中断，正在等待服务恢复');
+    if (!quiet) showToast('还没有连接成功');
+    return false;
+  }
+}
+
+function markMessageFailed(node, text) {
+  if (!node) return;
+  node.classList.add('failed');
+  const bubble = node.querySelector('.bubble');
+  const error = document.createElement('div');
+  error.className = 'message-error';
+  error.innerHTML = '<span>没发出去</span><button class="message-retry" type="button">重试</button>';
+  error.querySelector('button').onclick = () => {
+    node.remove();
+    sendMessage(text);
+  };
+  bubble?.appendChild(error);
+}
+
+const STICKERS = ['🥺💕','😭✨','💗🥰','😋🤭','😌💖','🫶💓','🥹🫣','😊💝','🐟💕','🌷🥺','💫🥹'];
+const moodText = {
+  happy: '开心', shy: '害羞', sad: '难过', angry: '生气', coquettish: '撒娇',
+  excited: '兴奋', confused: '困惑', calm: '平静', relaxed: '安心', worried: '担心'
+};
+
+function escapeHtml(text) {
+  return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+}
+
+function formatTime(ts) {
+  const d = new Date(ts || Date.now());
+  return d.toTimeString().slice(0, 5);
+}
+
+function formatConversationTime(ts) {
+  const d = new Date(ts || Date.now());
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const dayStart = value => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const dayDifference = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+  const clock = formatTime(d.getTime());
+  if (dayDifference === 0) return clock;
+  if (dayDifference === 1) return '昨天 ' + clock;
+  if (dayDifference > 1 && dayDifference < 7) {
+    return '星期' + '日一二三四五六'[d.getDay()] + ' ' + clock;
+  }
+  if (d.getFullYear() === now.getFullYear()) return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + clock;
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + clock;
+}
+
+function formatMemoryDate(value) {
+  if (!value) return '暂无';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '暂无';
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const date = sameYear
+    ? (d.getMonth() + 1) + '月' + d.getDate() + '日'
+    : d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  return date + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+function scrollBottom() {
+  setTimeout(() => { messagesEl.scrollTop = messagesEl.scrollHeight; }, 20);
+}
+
 async function loadCharacters() {
   try {
-    const r = await fetch('/api/characters?t='+Date.now());
-    const d = await r.json();
-    characters = d.characters || [];
-    $('contactCount').textContent = characters.length;
+    const data = await api.characters();
+    characters = data.characters || [];
     renderContactList();
-    if (characters.length > 0 && !activeSlug) switchContact(characters[0].slug);
-  } catch(e) { console.error('loadCharacters:', e); }
+    setConnectionState(true);
+    if (!activeSlug && characters.length) {
+      await switchContact(characters.find(c => c.slug === 'guabao')?.slug || characters[0].slug);
+    }
+  } catch (error) {
+    setConnectionState(false, '角色列表还没有加载出来');
+    contactList.innerHTML = '<div class="memory-empty">暂时无法读取角色。<button class="message-retry" type="button" id="retryCharacters">重试</button></div>';
+    $('retryCharacters').onclick = loadCharacters;
+    throw error;
+  }
 }
+
 function renderContactList() {
   contactList.innerHTML = '';
-  const sorted = [...characters].sort((a,b) => {
-    if (a.slug === activeSlug) return -1; if (b.slug === activeSlug) return 1;
-    return (b.last_message_time||0) - (a.last_message_time||0);
+  if (!characters.length) {
+    contactList.innerHTML = '<div class="memory-empty">还没有角色。点击上方“新角色”开始创建。</div>';
+    return;
+  }
+  characters.forEach(c => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'contact-item' + (c.slug === activeSlug ? ' active' : '');
+    item.setAttribute('aria-pressed', c.slug === activeSlug ? 'true' : 'false');
+    item.innerHTML = '<div class="c-avatar"><img src="/api/characters/' + c.slug + '/avatar?t=' + Date.now() + '" alt=""></div>' +
+      '<div class="c-info"><div class="c-name">' + escapeHtml(c.name || c.slug) + '</div><div class="c-preview">' + escapeHtml(c.lastMessage || c.description || '长期记忆角色') + '</div></div>' +
+      '<div class="c-dot"></div>';
+    item.onclick = () => switchContact(c.slug);
+    contactList.appendChild(item);
   });
-  sorted.forEach(c => {
-    const div = document.createElement('div');
-    div.className = 'contact-item' + (c.slug === activeSlug ? ' active' : '');
-    div.dataset.slug = c.slug;
-    const av = document.createElement('div'); av.className = 'c-avatar';
-    const img = document.createElement('img');
-    img.src = '/api/characters/'+c.slug+'/avatar?t='+Date.now();
-    img.onerror = function(){ this.style.display='none'; av.style.display='flex'; av.style.alignItems='center'; av.style.justifyContent='center'; av.style.fontSize='18px'; av.style.fontWeight='600'; av.style.background='linear-gradient(135deg,#ff9a9e,#fad0c4)'; av.style.color='#fff'; av.textContent=c.name[0]||'?'; };
-    av.appendChild(img);
-    const info = document.createElement('div'); info.className = 'c-info';
-    info.innerHTML = '<div class="c-name">'+escapeHtml(c.name)+'</div><div class="c-preview">'+escapeHtml(c.last_message||c.description||'')+'</div>';
-    const dot = document.createElement('div'); dot.className = 'c-dot';
-    dot.style.display = (unreadMap[c.slug] && c.slug !== activeSlug) ? 'block' : 'none';
-    div.appendChild(av); div.appendChild(info); div.appendChild(dot);
-    div.onclick = () => switchContact(c.slug);
-    contactList.appendChild(div);
-  });
-}
-function updateContactPreview(slug) {
-  if (!slug || messageHistory.length === 0) return;
-  const last = messageHistory[messageHistory.length-1]; if (!last) return;
-  const c = characters.find(x => x.slug === slug);
-  if (c) { c.last_message = (last.content||'').slice(0,50); c.last_message_time = last.timestamp; renderContactList(); }
-}
-async function saveMessages(slug, msgs) {
-  try { await fetch('/api/characters/'+slug+'/messages', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({messages:msgs}) }); } catch(e) {}
 }
 
-// ===== Contact switching =====
-async function switchContact(slug) {
-  if (slug === activeSlug) return;
-  if (activeSlug && messageHistory.length > 0) await saveMessages(activeSlug, messageHistory);
-  if (pendingReplyTimer) { clearTimeout(pendingReplyTimer); pendingReplyTimer = null; }
-  if (proactiveInterval) { clearInterval(proactiveInterval); proactiveInterval = null; }
-  if (statusInterval) { clearInterval(statusInterval); statusInterval = null; }
-  unreadMap[slug] = false;
+async function switchContact(slug, options = {}) {
+  if (!slug || (slug === activeSlug && !options.force)) return;
+  if (slug !== activeSlug) saveDraft();
+  conversationFlow.reset();
   activeSlug = slug;
+  document.body.classList.remove('mobile-contacts-open');
   renderContactList();
-  const c = characters.find(x => x.slug === slug);
-  if (c) { hAvatar.src = '/api/characters/'+slug+'/avatar'; hName.textContent = c.name; hStatus.textContent = '在线'; chatHeader.style.display = 'flex'; }
-  messagesEl.innerHTML = ''; emptyState.style.display = 'none'; inputArea.classList.add('show');
-  messageHistory = []; msgOffset = 0; msgTotal = 0; msgHasMore = false; lastMsgTime = 0;
+  const c = characters.find(x => x.slug === slug) || { name: slug, description: '' };
+  hAvatar.src = '/api/characters/' + slug + '/avatar?t=' + Date.now();
+  hName.textContent = c.name || slug;
+  hStatus.textContent = '在线';
+  $('panelName').textContent = c.name || slug;
+  $('panelDesc').textContent = c.description || '聊天和语音共用同一份长期记忆。';
+  chatHeader.style.display = 'flex';
+  $('statusBar').style.display = 'flex';
+  inputArea.classList.add('show');
+  emptyState.style.display = 'none';
+  messagesEl.innerHTML = '';
+  messageHistory = [];
+  lastMsgTime = 0;
+  restoreDraft();
   try {
-    const r = await fetch('/api/characters/'+slug+'/messages?limit='+MSG_PAGE_SIZE+'&offset=0');
-    const d = await r.json();
-    msgTotal = d.total||0; msgHasMore = d.hasMore||false; msgOffset = (d.messages||[]).length;
-    if (d.messages && d.messages.length > 0) {
-      messageHistory = d.messages;
-      for (const m of messageHistory) addMessageBubble(m.content, m.role==='user'?'mine':'theirs', {timestamp:m.timestamp});
-      if (msgHasMore) addLoadMoreBtn();
-      scrollBottom();
-    } else { addSystemMsg('开始聊天吧 💕'); }
-  } catch(e) { console.warn('load msgs:', e); }
-  await loadStickers(slug);
-  startProactivePolling(slug);
-  startStatusPolling(slug);
+    const data = await api.messages(slug);
+    messageHistory = data.messages || [];
+    messagesEl.innerHTML = '';
+    if (!messageHistory.length) addSystemMsg('开始聊天吧。');
+    messageHistory.forEach(m => {
+      const opts = { timestamp: m.timestamp };
+      if (m.inputVoiceFile) {
+        opts.isAudio = true;
+        opts.audioUrl = '/api/characters/' + slug + '/voice-input/' + m.inputVoiceFile;
+      } else if (m.voiceFile) {
+        opts.isAudio = true;
+        opts.audioUrl = '/api/characters/' + slug + '/voice-msg/' + m.voiceFile;
+      }
+      addMessageBubble(m.content || '', m.role === 'user' ? 'mine' : 'theirs', opts);
+    });
+  } catch (err) {
+    addSystemMsg('消息暂时没有加载出来。');
+    showToast('历史消息读取失败');
+  }
+  await loadMemory(slug);
+  await loadCharacterSettings(slug);
+  await updateStatus();
+  startStatusPolling();
+  scrollBottom();
 }
 
-// ===== Messages =====
 function addTimeSeparator(ts) {
   if (!ts) return;
-  if (ts - lastMsgTime > 300000 && lastMsgTime > 0) {
-    const d = document.createElement('div'); d.className = 'sys-msg';
-    d.innerHTML = '<span>'+formatSmartTime(ts)+'</span>'; messagesEl.appendChild(d);
-  }
+  const previous = lastMsgTime;
   lastMsgTime = ts;
+  if (previous) {
+    const previousDate = new Date(previous);
+    const currentDate = new Date(ts);
+    const sameDay = previousDate.getFullYear() === currentDate.getFullYear()
+      && previousDate.getMonth() === currentDate.getMonth()
+      && previousDate.getDate() === currentDate.getDate();
+    if (sameDay && ts - previous < 300000) return;
+  }
+  const node = document.createElement('div');
+  node.className = 'sys-msg';
+  node.classList.add('conversation-time');
+  node.innerHTML = '<span>' + formatConversationTime(ts) + '</span>';
+  messagesEl.appendChild(node);
 }
-function buildMessageEl(text, side, opts) {
-  opts = opts||{};
-  const div = document.createElement('div'); div.className = 'msg '+side;
-  const avUrl = side==='theirs' ? '/api/characters/'+activeSlug+'/avatar' : '/avatar/user?t='+Date.now();
-  const time = formatSmartTime(opts.timestamp);
-  const displayText = side==='theirs' ? mapWechatEmoji(text) : text;
+
+function addMessageBubble(text, side, opts = {}) {
   if (opts.timestamp) addTimeSeparator(opts.timestamp);
-  if (opts.isSticker) {
-    div.innerHTML = '<div class="m-avatar"><img src="'+avUrl+'"></div><div class="bubble"><span class="sticker">'+displayText+'</span><div class="btime">'+time+'</div></div>';
-  } else if (opts.isAudio && opts.audioUrl) {
-    // WeChat-style voice bubble
-    const vId = 'v'+Date.now()+Math.random().toString(36).slice(2,6);
-    const barsHtml = Array.from({length:12}, (_,i) => '<div class="v-bar" style="height:'+(6+Math.random()*14)+'px"></div>').join('');
-    const showText = !opts.hideText && displayText;
-    const textHtml = showText ? '<div class="audio-text">'+mapWechatEmoji(escapeHtml(displayText))+'</div>' : '';
-    div.innerHTML = '<div class="m-avatar"><img src="'+avUrl+'"></div><div class="bubble"><div class="voice-bubble" id="'+vId+'" data-src="'+opts.audioUrl+'"><span class="v-icon">🔈</span><div class="v-wave">'+barsHtml+'</div><span class="v-dur">0:00</span></div>'+textHtml+'<div class="btime">'+time+'</div></div>';
-    // wire up play/pause after DOM insertion
-    setTimeout(() => {
-      const vb = document.getElementById(vId);
-      if (!vb) return;
-      const audio = new Audio(vb.dataset.src);
-      let playing = false;
-      audio.addEventListener('loadedmetadata', () => {
-        const m = Math.floor(audio.duration/60), s = Math.floor(audio.duration%60);
-        vb.querySelector('.v-dur').textContent = m+':'+(s<10?'0':'')+s;
-      });
-      audio.addEventListener('ended', () => { playing = false; vb.classList.remove('playing'); vb.querySelector('.v-icon').textContent = '🔈'; });
-      vb.onclick = () => {
-        if (playing) { audio.pause(); audio.currentTime = 0; playing = false; vb.classList.remove('playing'); vb.querySelector('.v-icon').textContent = '🔈'; }
-        else { audio.play(); playing = true; vb.classList.add('playing'); vb.querySelector('.v-icon').textContent = '🔊'; }
-      };
-    }, 50);
+  const avatar = side === 'theirs' ? '/api/characters/' + activeSlug + '/avatar?t=' + Date.now() : '/avatar/user?t=' + Date.now();
+  const node = document.createElement('div');
+  node.className = 'msg ' + side;
+  node.setAttribute('role', 'article');
+  node.setAttribute('aria-label', side === 'mine' ? '我发送的消息' : '对方发送的消息');
+  if (opts.isAudio && opts.audioUrl) {
+    const transcript = String(text || '').replace(/^\[语音\]\s*/, '').trim();
+    const signal = '<svg class="voice-signal" viewBox="0 0 24 24" aria-hidden="true"><circle class="voice-arc voice-arc-1" cx="5" cy="12" r="1.5"/><path class="voice-arc voice-arc-2" d="M9 9.2a4 4 0 0 1 0 5.6"/><path class="voice-arc voice-arc-3" d="M13 6.3a8 8 0 0 1 0 11.4"/></svg>';
+    const content = side === 'mine'
+      ? '<span class="voice-duration">1″</span>' + signal
+      : signal + '<span class="voice-duration">1″</span>';
+    node.innerHTML = '<div class="m-avatar"><img src="' + avatar + '"></div><div class="voice-stack"><button class="voice-bubble" type="button" data-src="' + escapeHtml(opts.audioUrl) + '" aria-label="播放语音" title="右键或长按可转文字">' + content + '</button><div class="audio-text" hidden>' + escapeHtml(transcript) + '</div></div>';
+    const voiceBubble = node.querySelector('.voice-bubble');
+    bindVoiceBubbleInteractions(node, voiceBubble, opts.audioUrl);
+    hydrateVoiceDuration(opts.audioUrl, voiceBubble);
   } else {
-    div.innerHTML = '<div class="m-avatar"><img src="'+avUrl+'"></div><div class="bubble">'+mapWechatEmoji(escapeHtml(displayText))+'<div class="btime">'+time+'</div></div>';
+    node.innerHTML = '<div class="m-avatar"><img src="' + avatar + '"></div><div class="bubble">' + escapeHtml(text) + '</div>';
   }
-  // right-click delete
-  div.addEventListener('contextmenu', async e => {
-    e.preventDefault();
-    if (confirm('删除这条消息？')) {
-      const idx = messageHistory.findIndex(m => m.content===text && m.role===(side==='mine'?'user':'assistant'));
-      if (idx >= 0) messageHistory.splice(idx,1);
-      div.style.transition = 'opacity 0.3s'; div.style.opacity = '0';
-      setTimeout(() => div.remove(), 300);
-      await saveMessages(activeSlug, messageHistory);
-      updateContactPreview(activeSlug);
+  messagesEl.appendChild(node);
+  scrollBottom();
+  return node;
+}
+
+function hydrateVoiceDuration(url, bubble) {
+  const probe = new Audio();
+  probe.preload = 'metadata';
+  const releaseProbe = () => {
+    probe.onloadedmetadata = null;
+    probe.onerror = null;
+    probe.removeAttribute('src');
+  };
+  probe.onloadedmetadata = () => {
+    const seconds = Number.isFinite(probe.duration) ? Math.max(1, Math.round(probe.duration)) : 1;
+    const duration = bubble.querySelector('.voice-duration');
+    if (duration) duration.textContent = seconds + '″';
+    bubble.style.setProperty('--voice-width', Math.min(236, 82 + seconds * 3.6) + 'px');
+    releaseProbe();
+  };
+  probe.onerror = releaseProbe;
+  probe.src = url;
+}
+
+function updateVoiceTranscript(node, text, options = {}) {
+  const transcript = node?.querySelector('.audio-text');
+  if (!transcript) return;
+  transcript.textContent = text || '';
+  transcript.classList.toggle('failed', !!options.failed);
+  if (!text) transcript.hidden = true;
+  if (options.failed) transcript.hidden = false;
+}
+
+function toggleVoiceTranscript(node) {
+  const transcript = node?.querySelector('.audio-text');
+  if (!transcript || !transcript.textContent.trim()) {
+    showToast('这条语音还没有可用文字');
+    return;
+  }
+  transcript.hidden = !transcript.hidden;
+}
+
+function closeVoiceContextMenu() {
+  const menu = $('voiceContextMenu');
+  if (!menu) return;
+  menu.hidden = true;
+  activeVoiceContextNode = null;
+}
+
+function openVoiceContextMenu(node, bubble, clientX, clientY) {
+  const menu = $('voiceContextMenu');
+  const action = $('voiceContextTranscribe');
+  if (!menu || !action) return;
+  activeVoiceContextNode = node;
+  const transcript = node.querySelector('.audio-text');
+  action.querySelector('span:last-child').textContent = transcript && !transcript.hidden ? '收起文字' : '语音转文字';
+  menu.hidden = false;
+  const rect = bubble.getBoundingClientRect();
+  const anchorX = clientX || rect.left + rect.width / 2;
+  const anchorY = clientY || rect.bottom;
+  const left = Math.max(8, Math.min(anchorX, window.innerWidth - menu.offsetWidth - 8));
+  const top = Math.max(8, Math.min(anchorY, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  action.focus({ preventScroll: true });
+}
+
+function bindVoiceBubbleInteractions(node, bubble, url) {
+  let longPressTimer = null;
+  let suppressNextClick = false;
+  const clearLongPress = () => {
+    if (longPressTimer) clearTimeout(longPressTimer);
+    longPressTimer = null;
+  };
+  bubble.onclick = () => {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
     }
-  });
-  return div;
+    closeVoiceContextMenu();
+    playVoice(url, bubble);
+  };
+  bubble.oncontextmenu = event => {
+    event.preventDefault();
+    suppressNextClick = true;
+    openVoiceContextMenu(node, bubble, event.clientX, event.clientY);
+  };
+  bubble.onpointerdown = event => {
+    if (event.pointerType !== 'touch') return;
+    clearLongPress();
+    longPressTimer = setTimeout(() => {
+      suppressNextClick = true;
+      openVoiceContextMenu(node, bubble, event.clientX, event.clientY);
+    }, 480);
+  };
+  bubble.onpointerup = clearLongPress;
+  bubble.onpointercancel = clearLongPress;
+  bubble.onpointermove = clearLongPress;
 }
-function addMessageBubble(text, side, opts) {
-  const div = buildMessageEl(text, side, opts);
-  messagesEl.appendChild(div); scrollBottom();
-}
+
 function addSystemMsg(text) {
-  const d = document.createElement('div'); d.className = 'sys-msg';
-  d.innerHTML = '<span>'+text+'</span>'; messagesEl.appendChild(d); scrollBottom();
+  const node = document.createElement('div');
+  node.className = 'sys-msg';
+  node.innerHTML = '<span>' + escapeHtml(text) + '</span>';
+  messagesEl.appendChild(node);
 }
-function addLoadMoreBtn() {
-  const old = document.getElementById('loadMoreBtn'); if (old) old.remove();
-  const d = document.createElement('div'); d.id = 'loadMoreBtn'; d.className = 'sys-msg'; d.style.cursor = 'pointer';
-  d.innerHTML = '<span>📜 加载更多 (还有'+(msgTotal-msgOffset)+'条)</span>';
-  d.onclick = loadMoreMessages;
-  if (messagesEl.firstChild) messagesEl.insertBefore(d, messagesEl.firstChild); else messagesEl.appendChild(d);
-}
-async function loadMoreMessages() {
-  if (!activeSlug || !msgHasMore) return;
-  const btn = document.getElementById('loadMoreBtn'); if (btn) { btn.innerHTML = '<span>⏳...</span>'; btn.onclick = null; }
+
+async function playVoice(url, bubble) {
   try {
-    const r = await fetch('/api/characters/'+activeSlug+'/messages?limit='+MSG_PAGE_SIZE+'&offset='+msgOffset);
-    const d = await r.json(); msgHasMore = d.hasMore||false;
-    const newMsgs = d.messages||[]; msgOffset += newMsgs.length;
-    const st = messagesEl.scrollTop, sh = messagesEl.scrollHeight;
-    for (const m of newMsgs) {
-      messageHistory.unshift(m);
-      const el = buildMessageEl(m.isVoice ? '🎤 '+m.content : m.content, m.role==='user'?'mine':'theirs', {timestamp:m.timestamp});
-      if (messagesEl.firstChild) messagesEl.insertBefore(el, messagesEl.firstChild); else messagesEl.appendChild(el);
+    if (activeAudio && activeAudio.__voiceBubble === bubble && !activeAudio.paused) {
+      activeAudio.pause();
+      bubble.classList.remove('playing');
+      bubble.setAttribute('aria-label', '播放语音');
+      return;
     }
-    messagesEl.scrollTop = st + (messagesEl.scrollHeight - sh);
-    if (btn) btn.remove(); if (msgHasMore) addLoadMoreBtn();
-  } catch(e) { const btn = document.getElementById('loadMoreBtn'); if (btn) { btn.innerHTML = '<span>失败，点此重试</span>'; btn.onclick = loadMoreMessages; } }
-}
-
-// ===== Send =====
-async function sendMessage() {
-  const text = inputEl.value.trim(); if (!text || !activeSlug) return;
-  const slug = activeSlug; // 捕捉当前联系人，防止切换时串号
-  addMessageBubble(text, 'mine');
-  messageHistory.push({role:'user', content:text, timestamp:Date.now()});
-  await saveMessages(slug, messageHistory); updateContactPreview(slug);
-  inputEl.value = ''; inputEl.style.height = 'auto';
-  if (pendingReplyTimer) { clearTimeout(pendingReplyTimer); pendingReplyTimer = null; }
-  isWaiting = true;
-  else if (activeSlug === slug) hStatus.textContent = '在线 💚';
-  let respData = null;
-  try {
-    const r = await fetch('/api/characters/'+slug+'/chat', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message:text, history:messageHistory.slice(-15)}) });
-    if (r.ok) respData = await r.json();
-  } catch(e) {}
-  if (!respData || !respData.reply) { isWaiting = false; return; }
-  const reply = respData.reply, burst = respData.burstMessages, recall = respData.recall, teach = respData.teach;
-  if (activeSlug === slug) updateStatusFromServer(respData);
-  const ghostType = respData.ghostType;
-  pendingReplyTimer = setTimeout(async () => {
-    pendingReplyTimer = null; const ts = Date.now();
-    if (activeSlug !== slug) { isWaiting = false; return; }
-    // 打字中然后没发
-    if (ghostType) {
-      if (activeSlug === slug) hStatus.textContent = '在线 💚';
-      isWaiting = false; return;
-    }
-    const dt = replaceEmojiPlaceholder(reply);
-    if (voiceMode) {
-      let au = null;
-      try {
-        const tr = await fetch('/api/tts', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:reply, slug:slug}) });
-        if (tr.ok) { const b = await tr.blob(); au = URL.createObjectURL(b); }
-        else { console.warn('TTS returned', tr.status); }
-      } catch(e) { console.warn('TTS fetch error:', e.message); }
-      const typoFlag = respData.hasTypo;
-    if (au) { addMessageBubble(dt, 'theirs', {timestamp:ts, isAudio:true, audioUrl:au}); }
-      else { addMessageBubble(typoFlag ? dt + ' 🤏' : dt, 'theirs', {timestamp:ts}); }
-    } else { addMessageBubble(typoFlag ? dt + ' 🤏' : dt, 'theirs', {timestamp:ts}); }
-    messageHistory.push({role:'assistant', content:reply, timestamp:ts, isVoice: voiceMode || undefined, hasTypo: typoFlag || undefined});
-    await saveMessages(slug, messageHistory); updateContactPreview(slug);
-    if (recall && recall.original) {
-      const lb = messagesEl.lastElementChild;
-      if (lb && lb.classList.contains('msg')) {
-        setTimeout(async () => {
-          lb.style.transition = 'opacity 0.5s'; lb.style.opacity = '0';
-          setTimeout(() => lb.remove(), 500);
-          const idx = messageHistory.findIndex(m => m.content===recall.original && m.role==='assistant');
-          if (idx>=0) messageHistory[idx].content = reply;
-          await saveMessages(slug, messageHistory);
-        }, 4000+Math.random()*2000);
+    if (activeAudio) {
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+      if (activeAudio.__voiceBubble) {
+        activeAudio.__voiceBubble.classList.remove('playing');
+        activeAudio.__voiceBubble.setAttribute('aria-label', '播放语音');
       }
     }
-    if (burst && burst.length > 0) {
-      for (let i=0; i<burst.length; i++) {
-        await new Promise(r => setTimeout(r, 2000+Math.random()*3000));
-        const bt = replaceEmojiPlaceholder(burst[i]), bts = Date.now();
-        addMessageBubble(bt, 'theirs', {timestamp:bts});
-        messageHistory.push({role:'assistant', content:burst[i], timestamp:bts});
-        await saveMessages(slug, messageHistory);
-      }
-      updateContactPreview(slug);
+    const playbackUrl = /^(blob:|data:)/.test(url) ? url : url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+    activeAudio = new Audio(playbackUrl);
+    activeAudio.__voiceBubble = bubble;
+    if (bubble) {
+      bubble.classList.add('playing');
+      bubble.setAttribute('aria-label', '暂停语音');
     }
-    if (teach) addSystemMsg(teach.accepted?'她接受了你的教学 ✅':'她没接受你的教学 ❌');
-    if (activeSlug === slug) updateStatusFromServer(respData);
-    isWaiting = false;
-  }, delay);
-}
-function localFallback(text) {
-  const lines = ['今天好开心呀～','嘿嘿 你说得对','我也这么觉得！','真的吗～好耶🥰','嗯嗯好呀','你总是让我很开心💕','有你真好嘿嘿','好嘟～','你太会说话了吧😋','哈哈哈哈哈','超级喜欢你的🥺'];
-  if (/想|在吗/i.test(text)) return ['我也想你呀🥺','你终于来啦💕'][Math.floor(Math.random()*2)];
-  if (/喜欢|爱/i.test(text)) return ['超级喜欢你！💕','我也是最最喜欢你啦🥰'][Math.floor(Math.random()*2)];
-  if (/吃|饿|饭|火锅/i.test(text)) return ['想吃火锅！！🥺','你选吧我都喜欢～'][Math.floor(Math.random()*2)];
-  return lines[Math.floor(Math.random()*lines.length)];
-}
-function replaceEmojiPlaceholder(t) {
-  if (!t.includes('[表情]')) return t;
-  const imgs = document.querySelectorAll('.sticker-item img');
-  if (imgs.length > 0) return t.replace('[表情]', '<img src="'+imgs[Math.floor(Math.random()*imgs.length)].src+'" style="width:24px;height:24px;vertical-align:middle;">');
-  return t.replace('[表情]','😊');
-}
-
-// ===== Proactive & Status =====
-function startProactivePolling(slug) {
-  if (proactiveInterval) clearInterval(proactiveInterval);
-  proactiveInterval = setInterval(async () => {
-    try {
-      const r = await fetch('/api/characters/'+slug+'/proactive');
-      const d = await r.json();
-      if (d.message) {
-        addMessageBubble(d.message, 'theirs');
-        messageHistory.push({role:'assistant', content:d.message, timestamp:Date.now()});
-        await saveMessages(slug, messageHistory); updateContactPreview(slug);
+    activeAudio.onended = () => {
+      if (bubble) {
+        bubble.classList.remove('playing');
+        bubble.setAttribute('aria-label', '播放语音');
       }
-    } catch(e) {}
-  }, 300000);
-}
-function startStatusPolling(slug) {
-  if (statusInterval) clearInterval(statusInterval);
-  statusInterval = setInterval(async () => {
-    try { const r = await fetch('/api/characters/'+slug+'/status'); updateStatusFromServer(await r.json()); } catch(e) {}
-  }, 30000);
-}
-function updateStatusFromServer(d) {
-  if (!d) return;
-  if (d.schedule==='sleeping') hStatus.textContent = '睡觉中 😴';
-  else if (d.schedule==='class') hStatus.textContent = '上课中 📚';
-  else if (d.schedule==='nap') hStatus.textContent = '午睡中 😴';
-  else if (d.schedule==='waking') hStatus.textContent = '刚醒 🥱';
-  else if (d.mood==='angry') hStatus.textContent = '生气中 💢';
-  else hStatus.textContent = '在线 💚';
-}
-function startContactRefresh() {
-  if (contactRefreshInterval) clearInterval(contactRefreshInterval);
-  contactRefreshInterval = setInterval(async () => {
-    try {
-      const r = await fetch('/api/characters');
-      const d = await r.json();
-      if (d.characters) { characters = d.characters; renderContactList(); }
-    } catch(e) {}
-  }, 60000);
-}
-
-// ===== Stickers =====
-async function loadStickers(slug) {
-  stickerPanel.innerHTML = '';
-  // tabs
-  const tabBar = document.createElement('div');
-  tabBar.style.cssText = 'width:100%;display:flex;gap:4px;padding-bottom:6px;border-bottom:1px solid #e8e8e8;margin-bottom:6px;';
-  const tabEmoji = document.createElement('span'); tabEmoji.textContent = '常用'; tabEmoji.style.cssText = 'padding:3px 10px;font-size:12px;border-radius:10px;cursor:pointer;background:#07c160;color:#fff;';
-  tabBar.appendChild(tabEmoji);
-  stickerPanel.appendChild(tabBar);
-  const emojiPanel = document.createElement('div'); emojiPanel.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
-  BUILTIN_STICKERS.forEach(s => {
-    const d = document.createElement('div'); d.className = 'sticker-item'; d.textContent = s;
-    d.onclick = async () => { if(!activeSlug) return; addMessageBubble(s,'mine',{isSticker:true}); messageHistory.push({role:'user',content:'[表情] '+s,timestamp:Date.now()}); await saveMessages(activeSlug,messageHistory); stickerPanel.classList.remove('show'); $('stickerToggle').textContent='😊'; };
-    emojiPanel.appendChild(d);
-  });
-  stickerPanel.appendChild(emojiPanel);
-  // load custom
-  let customStickers = [];
-  try { const r = await fetch('/api/characters/'+slug+'/stickers'); customStickers = (await r.json()).stickers||[]; } catch(e) {}
-  if (customStickers.length > 0) {
-    const tabImg = document.createElement('span'); tabImg.textContent = '图库'; tabImg.style.cssText = 'padding:3px 10px;font-size:12px;border-radius:10px;cursor:pointer;background:#f0f0f0;color:#666;';
-    tabBar.appendChild(tabImg);
-    const imgPanel = document.createElement('div'); imgPanel.style.cssText = 'display:none;flex-wrap:wrap;gap:6px;';
-    customStickers.forEach(s => {
-      const d = document.createElement('div'); d.className = 'sticker-item';
-      const im = document.createElement('img'); im.src = s.base64; d.appendChild(im);
-      d.onclick = async () => { if(!activeSlug) return; addMessageBubble('[表情]','mine',{isSticker:true}); messageHistory.push({role:'user',content:'[表情]',timestamp:Date.now()}); await saveMessages(activeSlug,messageHistory); stickerPanel.classList.remove('show'); $('stickerToggle').textContent='😊'; };
-      imgPanel.appendChild(d);
-    });
-    stickerPanel.appendChild(imgPanel);
-    tabEmoji.onclick = () => { tabEmoji.style.background='#07c160'; tabEmoji.style.color='#fff'; tabImg.style.background='#f0f0f0'; tabImg.style.color='#666'; emojiPanel.style.display='flex'; imgPanel.style.display='none'; };
-    tabImg.onclick = () => { tabImg.style.background='#07c160'; tabImg.style.color='#fff'; tabEmoji.style.background='#f0f0f0'; tabEmoji.style.color='#666'; emojiPanel.style.display='none'; imgPanel.style.display='flex'; };
+      activeAudio = null;
+    };
+    activeAudio.onerror = () => {
+      if (bubble) {
+        bubble.classList.remove('playing');
+        bubble.setAttribute('aria-label', '播放语音');
+      }
+      addSystemMsg('这条语音暂时无法播放。');
+      activeAudio = null;
+    };
+    await activeAudio.play();
+  } catch (err) {
+    if (bubble) bubble.classList.remove('playing');
+    addSystemMsg('语音播放被系统拦截，请再点一次。');
   }
 }
 
-// ===== Character creation =====
-async function createCharacter() {
-  const name = $('ncName').value.trim(); if (!name) { alert('请输入角色名'); return; }
-  const btn = $('ncCreateBtn'); btn.textContent = '创建中...'; btn.disabled = true;
-  const pw = $('ncProgress'), pf = $('ncProgressFill'), pt = $('ncProgressText');
-  pw.classList.add('show'); pf.style.width = '10%'; pt.textContent = '创建角色...';
-  try {
-    const r = await fetch('/api/characters', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name,description:$('ncDesc').value.trim()}) });
-    const d = await r.json(); if (!d.success) { alert(d.error||'创建失败'); return; }
-    const slug = d.slug; pf.style.width = '30%'; pt.textContent = '导入人设...';
-    const pfFile = $('ncPersonaFile').files[0];
-    if (pfFile) { const c = await pfFile.text(); await fetch('/api/characters/'+slug+'/import/persona', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content:c}) }); }
-    pf.style.width = '60%'; pt.textContent = '导入聊天记录...';
-    const hfFile = $('ncHistoryFile').files[0];
-    if (hfFile) {
-      const c = await hfFile.text();
-      const ir = await fetch('/api/characters/'+slug+'/import/history', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content:c}) });
-      const id = await ir.json();
-      if (id.taskId) {
-        await new Promise(resolve => {
-          const iv = setInterval(async () => {
-            const pr = await fetch('/api/import/progress?task='+id.taskId);
-            const ptask = await pr.json();
-            pf.style.width = (60 + (ptask.progress||0)*0.35) + '%'; pt.textContent = ptask.message;
-            if (ptask.status === 'done') { clearInterval(iv); resolve(); }
-          }, 500);
-        });
-      }
-    }
-    pf.style.width = '100%'; pt.textContent = '完成！';
-    closeModal('modalNewContact'); pw.classList.remove('show');
-    await loadCharacters(); switchContact(slug);
-  } catch(e) { alert('创建失败: '+e.message); }
-  btn.textContent = '创建'; btn.disabled = false;
-}
-
-// ===== Import =====
-function showImport(action) {
-  importAction = action; importFileData = null; importFiles = null;
-  $('importPreview').style.display = 'none'; $('importConfirmBtn').style.display = 'none';
-  $('importExtra').style.display = 'none'; $('importProgressWrap').classList.remove('show');
-  $('importKeywords').value = ''; $('importDrop').textContent = '点击选文件'; $('importDrop').classList.remove('has-file');
-  const titles = { persona:'📄 导入人设', history:'💬 导聊天记录', stickers:'😊 送表情包', voice:'🎤 送语音包', 'voice-train':'🎙 训练声音', avatar:'🖼 换头像' };
-  const hints = { persona:'选 .md 或 .txt 人设文件', history:'选 .txt 或 .json 聊天记录文件', stickers:'选表情图片（多选，JPG/PNG/GIF）', voice:'选 .mp3 语音 + 填关键词', 'voice-train':'选她的语音文件 (mp3/wav)，训练语音克隆', avatar:'选头像图片 (JPG/PNG)' };
-  const accepts = { persona:'.md,.txt', history:'.txt,.json', stickers:'.jpg,.jpeg,.png,.gif,.webp', voice:'.mp3,.wav', 'voice-train':'.mp3,.wav', avatar:'.jpg,.jpeg,.png,.gif' };
-  $('importTitle').textContent = titles[action]||'导入'; $('importHint').textContent = hints[action]||'';
-  $('importFileInput').accept = accepts[action]||'*/*'; $('importFileInput').multiple = (action==='stickers');
-  if (action==='voice') $('importExtra').style.display = 'block';
-  openModal('modalImport');
-}
-async function confirmImport() {
-  if ((!importFileData && !importFiles) || !activeSlug) return;
-  const btn = $('importConfirmBtn'); btn.textContent = '导入中...'; btn.disabled = true;
-  const pw = $('importProgressWrap'), pf = $('importProgressFill'), pt = $('importProgressText');
-  pw.classList.add('show'); pf.style.width = '5%'; pt.textContent = '准备...';
-  try {
-    if (importAction === 'avatar') {
-      pf.style.width = '30%'; pt.textContent = '读取图片...';
-      const reader = new FileReader();
-      const dataUrl = await new Promise(r => { reader.onload = e => r(e.target.result); reader.readAsDataURL(importFileData); });
-      pf.style.width = '60%'; pt.textContent = '上传...';
-      await fetch('/api/characters/'+activeSlug+'/import/avatar', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({image:dataUrl.split(',')[1]}) });
-      hAvatar.src = '/api/characters/'+activeSlug+'/avatar?t='+Date.now();
-      pf.style.width = '100%'; pt.textContent = '头像已更新！';
-    } else if (importAction === 'stickers') {
-      const files = importFiles || [importFileData];
-      pf.style.width = '10%'; pt.textContent = '读取'+files.length+'个表情...';
-      const images = [];
-      for (let i=0; i<files.length; i++) {
-        const dataUrl = await new Promise(r => { const r2 = new FileReader(); r2.onload = e => r(e.target.result); r2.readAsDataURL(files[i]); });
-        images.push({name:files[i].name, base64:dataUrl.split(',')[1]});
-        pf.style.width = (10+(i/files.length)*70)+'%';
-      }
-      pt.textContent = '上传...';
-      await fetch('/api/characters/'+activeSlug+'/stickers', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({images}) });
-      await loadStickers(activeSlug);
-      pf.style.width = '100%'; pt.textContent = '已导入'+images.length+'个表情！';
-    } else if (importAction === 'voice') {
-      pf.style.width = '20%'; pt.textContent = '读取语音...';
-      const reader = new FileReader();
-      const dataUrl = await new Promise(r => { reader.onload = e => r(e.target.result); reader.readAsDataURL(importFileData); });
-      pf.style.width = '60%'; pt.textContent = '上传...';
-      await fetch('/api/characters/'+activeSlug+'/voice', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({audio:dataUrl.split(',')[1], keywords:$('importKeywords').value.trim()||importFileData.name.replace(/\.\w+$/,''), name:importFileData.name}) });
-      pf.style.width = '100%'; pt.textContent = '语音包已导入！';
-    } else if (importAction === 'voice-train') {
-      pf.style.width = '30%'; pt.textContent = '读取语音...';
-      const reader = new FileReader();
-      const dataUrl = await new Promise(r => { reader.onload = e => r(e.target.result); reader.readAsDataURL(importFileData); });
-      pf.style.width = '60%'; pt.textContent = '训练中 (首次需下载模型，约2-3分钟)...';
-      const resp = await fetch('/api/characters/'+activeSlug+'/voice/train', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({audio:dataUrl.split(',')[1]}) });
-      const result = await resp.json();
-      if (!result.success) throw new Error(result.error || result.output || '训练失败');
-      pf.style.width = '100%'; pt.textContent = '声音训练完成！';
-    } else if (importAction === 'persona') {
-      pf.style.width = '20%'; pt.textContent = '读取...'; const c = await importFileData.text();
-      pf.style.width = '60%'; pt.textContent = '上传...';
-      await fetch('/api/characters/'+activeSlug+'/import/persona', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content:c}) });
-      pf.style.width = '100%'; pt.textContent = '人设已导入！';
-    } else if (importAction === 'history') {
-      pf.style.width = '15%'; pt.textContent = '读取聊天记录...';
-      const c = await importFileData.text(); pf.style.width = '30%'; pt.textContent = '解析上传...';
-      const r = await fetch('/api/characters/'+activeSlug+'/import/history', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content:c}) });
-      const d = await r.json(); if (!d.success) { alert(d.error||'导入失败'); return; }
-      if (d.taskId) {
-        await new Promise(resolve => {
-          const iv = setInterval(async () => {
-            const pr = await fetch('/api/import/progress?task='+d.taskId);
-            const ptask = await pr.json();
-            pf.style.width = (30+(ptask.progress||0)*0.65)+'%'; pt.textContent = ptask.message;
-            if (ptask.status==='done') { clearInterval(iv); resolve(); }
-          }, 500);
-        });
-      }
-      pf.style.width = '100%'; pt.textContent = '已导入'+d.count+'条（存入知识库，不显示在聊天）';
-    }
-    setTimeout(() => { pw.classList.remove('show'); closeModal('modalImport'); }, 1500);
-  } catch(e) { pt.textContent = '失败: '+e.message; alert('导入失败: '+e.message); }
-  btn.textContent = '导入'; btn.disabled = false;
-}
-function openModal(id) { $(id).classList.add('show'); }
-function closeModal(id) { $(id).classList.remove('show'); }
-
-// ===== Voice record =====
-let mediaRecorder = null, audioChunks = [];
-async function startVoiceRecord() {
+async function saveMessages() {
   if (!activeSlug) return;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
-    mediaRecorder = new MediaRecorder(stream); audioChunks = [];
-    mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
-    mediaRecorder.onstop = async () => {
-      stream.getTracks().forEach(t => t.stop());
-      const blob = new Blob(audioChunks, {type:'audio/wav'});
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const b64 = reader.result.split(',')[1];
-        try {
-          const r = await fetch('/api/characters/'+activeSlug+'/voice-message', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({audio:b64}) });
-          const d = await r.json();
-          if (d.text) addMessageBubble('[语音] '+d.text, 'mine', {timestamp:Date.now()});
-          if (d.replyAudio) {
-            const ab = new Blob([Uint8Array.from(atob(d.replyAudio), c => c.charCodeAt(0))], {type:'audio/wav'});
-            addMessageBubble(d.reply, 'theirs', {timestamp:Date.now(), isAudio:true, audioUrl:URL.createObjectURL(ab)});
-          } else if (d.reply) { addMessageBubble(d.reply, 'theirs', {timestamp:Date.now()}); }
-        } catch(e) { console.warn('Voice msg failed:', e); }
-      };
-      reader.readAsDataURL(blob);
-    };
-    mediaRecorder.start();
-    $('voiceRecordBtn').style.color = '#ff3b30'; $('voiceRecordBtn').textContent = '🔴';
-  } catch(e) { alert('无法访问麦克风'); }
-}
-function stopVoiceRecord() {
-  if (mediaRecorder && mediaRecorder.state==='recording') { mediaRecorder.stop(); $('voiceRecordBtn').style.color = '#666'; $('voiceRecordBtn').textContent = '🎤'; }
+    await api.saveMessages(activeSlug, messageHistory);
+  } catch (error) {
+    showToast('消息已显示，保存会在连接恢复后重试');
+  }
 }
 
-// ===== Voice toggle =====
-function updateVoiceToggle() {
-  $('btnVoiceToggle').textContent = voiceMode ? '🔊' : '🔇';
-  if (voiceMode) $('btnVoiceToggle').classList.add('active'); else $('btnVoiceToggle').classList.remove('active');
+function getVoiceMessageMode() {
+  return characterSettings?.ui_settings?.voiceMessageMode || 'random';
 }
 
-// ===== Init & Events =====
-async function init() {
+function shouldGenerateVoiceReply(mood) {
+  const mode = getVoiceMessageMode();
+  if (mode === 'off') return false;
+  if (mode === 'all') return true;
+
+  const lastAssistant = [...messageHistory].reverse().find(item => item.role === 'assistant');
+  const previousWasVoice = !!lastAssistant?.isVoice;
+  const emotionalBoost = ['happy', 'excited', 'coquettish', 'worried'].includes(mood) ? 0.1 : 0;
+  const chance = previousWasVoice ? 0.12 : 0.3 + emotionalBoost;
+  return Math.random() < chance;
+}
+
+function quietReplyDelay(reply, mood, isVoice) {
+  const units = [...String(reply || '').replace(/\s/g, '')].length;
+  const moodFactor = ({ happy: .82, excited: .76, angry: .86, annoyed: .92, sad: 1.24, tired: 1.2, worried: 1.1 })[mood] || 1;
+  const readingAndTyping = 950 + Math.min(1900, units * 58) + Math.random() * 520;
+  return Math.round(Math.max(1200, Math.min(4200, readingAndTyping * moodFactor + (isVoice ? 280 : 0))));
+}
+
+async function waitForQuietDelivery(startedAt, reply, mood, isVoice) {
+  const remaining = quietReplyDelay(reply, mood, isVoice) - (performance.now() - startedAt);
+  if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+}
+
+async function sendMessage(overrideText = '') {
+  const text = String(overrideText || inputEl.value).trim();
+  if (!text || !activeSlug) return;
+  const usedComposer = !overrideText;
+  if (usedComposer) inputEl.value = '';
+  localStorage.removeItem(draftKey());
+  inputEl.style.height = 'auto';
+  const now = Date.now();
+  const userBubble = addMessageBubble(text, 'mine', { timestamp: now });
+  const userMessage = {
+    id: createMessageId('user'),
+    role: 'user',
+    content: text,
+    timestamp: now,
+    channel: 'desktop',
+  };
+  messageHistory.push(userMessage);
+  conversationFlow.receive(userMessage);
+  api.appendMessages(activeSlug, [userMessage]).catch(err => {
+    markMessageFailed(userBubble, text);
+    setConnectionState(false, '消息没有送达，服务正在恢复');
+    console.warn('[chat] message append failed', err);
+  });
+  inputEl.focus();
+}
+
+async function requestConversationReply(batch) {
+  if (!activeSlug || !batch?.messages?.length) return;
+  const requestSlug = activeSlug;
+  const requestRevision = batch.revision;
+  const sourceMessages = batch.messages.map(message => ({ ...message }));
+  const sourceIds = new Set(sourceMessages.map(message => String(message.id)));
+  const abortController = new AbortController();
+  activeChatRequest = { slug: requestSlug, revision: requestRevision, abortController };
+  if (!conversationFlow.markRequest(requestRevision, () => abortController.abort())) return;
+  setPetState('thinking');
+
   try {
-  await loadCharacters(); startContactRefresh(); updateVoiceToggle();
-  // event listeners
-  sendBtn.onclick = sendMessage;
-  inputEl.onkeydown = e => { if (e.key==='Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } };
-  inputEl.oninput = () => { inputEl.style.height = 'auto'; inputEl.style.height = Math.min(inputEl.scrollHeight, 100)+'px'; };
-  $('stickerToggle').onclick = () => { const s = !stickerPanel.classList.contains('show'); stickerPanel.classList.toggle('show', s); $('stickerToggle').textContent = s?'⌨️':'😊'; };
-  $('giftBtn').onclick = e => { e.stopPropagation(); $('giftPanel').classList.toggle('show'); };
-  document.querySelectorAll('#giftPanel .gift-item').forEach(el => { el.onclick = () => { $('giftPanel').classList.remove('show'); showImport(el.dataset.action); }; });
-  $('btnVoiceToggle').onclick = () => { voiceMode = !voiceMode; localStorage.setItem('voiceMode', voiceMode); updateVoiceToggle(); };
-  $('btnImport').onclick = e => { e.stopPropagation(); $('importMenu').classList.toggle('show'); };
-  document.onclick = () => { $('importMenu').classList.remove('show'); $('giftPanel').classList.remove('show'); };
+    const data = await api.chat(requestSlug, {
+      message: sourceMessages.map(message => message.content).join('\n'),
+      history: messageHistory.filter(message => !sourceIds.has(String(message.id))).slice(-20),
+      replyMode,
+      inputRevision: requestRevision,
+      sourceMessageIds: [...sourceIds],
+      deferDeliveryCommit: true,
+    }, { signal: abortController.signal });
+    conversationFlow.clearRequest(requestRevision);
+    activeChatRequest = null;
+    if (requestSlug !== activeSlug || !conversationFlow.isCurrent(requestRevision)) return;
+
+    if (data.skipped && !data.reply) {
+      conversationFlow.acknowledge([...sourceIds]);
+      addSystemMsg(data.schedule === 'sleeping' ? '她可能睡着了，这条消息已放进待回队列。' : '她暂时没有回复，这条消息已保存。');
+      setPetState(data.schedule === 'sleeping' ? 'sleeping' : 'idle');
+      await updateStatus();
+      return;
+    }
+
+    const fallbackBubbles = [
+      data.reply ? { text: data.reply, delayMs: quietReplyDelay(data.reply, data.mood, false) } : null,
+      ...(Array.isArray(data.burstMessages) ? data.burstMessages.map(text => ({ text, delayMs: 700 })) : []),
+    ].filter(Boolean);
+    const bubbles = Array.isArray(data.replyPlan) && data.replyPlan.length ? data.replyPlan : fallbackBubbles;
+    if (!bubbles.length) {
+      conversationFlow.retry(1800);
+      setPetState('idle');
+      return;
+    }
+
+    let sourceAcknowledged = false;
+    const multiBubble = bubbles.length > 1;
+    conversationFlow.startDelivery({
+      revision: requestRevision,
+      bubbles,
+      deliver: async (bubble, bubbleIndex) => {
+        if (requestSlug !== activeSlug || !conversationFlow.isCurrent(requestRevision)) return;
+        const text = String(bubble.text || '').trim();
+        if (!text) return;
+        let voiceFile = null;
+        if (!multiBubble && shouldGenerateVoiceReply(data.mood)) {
+          voiceFile = await synthesizeAndSaveVoice(text);
+          if (!conversationFlow.isCurrent(requestRevision)) return;
+        }
+        if (!sourceAcknowledged) {
+          conversationFlow.acknowledge([...sourceIds]);
+          sourceAcknowledged = true;
+        }
+        const timestamp = Date.now();
+        const assistantMessage = {
+          id: createMessageId('assistant'),
+          role: 'assistant',
+          content: text,
+          timestamp,
+          channel: 'desktop',
+          isVoice: !!voiceFile,
+          voiceFile: voiceFile || undefined,
+          inputRevision: requestRevision,
+        };
+        const bubbleOptions = voiceFile
+          ? { timestamp, isAudio: true, audioUrl: '/api/characters/' + requestSlug + '/voice-msg/' + voiceFile }
+          : { timestamp };
+        addMessageBubble(text, 'theirs', bubbleOptions);
+        messageHistory.push(assistantMessage);
+        await Promise.allSettled([
+          api.appendMessages(requestSlug, [assistantMessage]),
+          api.acknowledgeDelivery(requestSlug, {
+            inputRevision: requestRevision,
+            sourceMessageIds: [...sourceIds],
+            userMessages: bubbleIndex === 0 ? sourceMessages : [],
+            assistantMessage,
+          }),
+        ]);
+        setPetState(petStateFromMood(data.mood));
+      },
+      done: async () => {
+        await updateStatus();
+        await loadMemory(requestSlug);
+      },
+    });
+  } catch (err) {
+    conversationFlow.clearRequest(requestRevision);
+    activeChatRequest = null;
+    if (err?.code === 'ABORTED') return;
+    conversationFlow.retry(1800);
+    setConnectionState(false, '消息已保存，回复会在连接恢复后重试');
+    console.warn('[chat] request failed', err);
+    setPetState('offline');
+  }
+}
+
+async function synthesizeAndSaveVoice(text) {
+  try {
+    const tts = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, slug: activeSlug, voiceMode: 'clone' })
+    });
+    if (!tts.ok) return null;
+    const blob = await tts.blob();
+    const b64 = await blobToBase64(blob);
+    const data = await api.request('/api/characters/' + activeSlug + '/voice-msg', {
+      method: 'POST',
+      body: { audio: b64, mimeType: blob.type || 'audio/wav' },
+      timeoutMs: 120000,
+    });
+    return data.filename || null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function blobToBase64(blob) {
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onload = e => resolve(String(e.target.result).split(',')[1]);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function startVoiceRecord() {
+  if (!activeSlug || mediaRecorder) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+    mediaRecorder = new MediaRecorder(stream, { mimeType });
+    audioChunks = [];
+    mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+    mediaRecorder.onstop = () => finishVoiceRecord(stream, mediaRecorder.mimeType || mimeType);
+    mediaRecorder.start();
+  $('voiceRecordBtn').textContent = '■';
+    $('voiceRecordBtn').style.color = 'var(--danger)';
+    setPetState('listening');
+  } catch (err) {
+    addSystemMsg('无法访问麦克风，请检查权限。');
+  }
+}
+
+async function finishVoiceRecord(stream, mimeType) {
+  stream.getTracks().forEach(t => t.stop());
+  const blob = new Blob(audioChunks, { type: mimeType });
+  mediaRecorder = null;
+  let finalPetState = 'idle';
+  $('voiceRecordBtn').innerHTML = MIC_ICON;
+  $('voiceRecordBtn').style.color = '';
+  if (blob.size < 1200) return;
+  const sentAt = Date.now();
+  const localAudioUrl = URL.createObjectURL(blob);
+  const localVoiceNode = addMessageBubble('', 'mine', {
+    timestamp: sentAt,
+    isAudio: true,
+    audioUrl: localAudioUrl,
+  });
+  const b64 = await blobToBase64(blob);
+  setPetState('thinking');
+  try {
+    const data = await api.request('/api/characters/' + activeSlug + '/voice-message', {
+      method: 'POST',
+      body: { audio: b64, mimeType, history: messageHistory.slice(-8), fast: true, voiceMode: 'clone' },
+      timeoutMs: 120000,
+    });
+    if (data.text) {
+      updateVoiceTranscript(localVoiceNode, data.text);
+      const transcript = localVoiceNode.querySelector('.audio-text');
+      if (transcript) transcript.hidden = true;
+      messageHistory.push({
+        role: 'user',
+        content: '[语音] ' + data.text,
+        timestamp: sentAt,
+        isVoice: true,
+        inputVoiceFile: data.asr?.inputAudioFile || undefined,
+      });
+    } else {
+      updateVoiceTranscript(localVoiceNode, '没有识别出文字', { failed: true });
+    }
+    if (data.reply) {
+      const ts = Date.now();
+      const opts = data.replyVoiceFile ? { timestamp: ts, isAudio: true, audioUrl: '/api/characters/' + activeSlug + '/voice-msg/' + data.replyVoiceFile } : { timestamp: ts };
+      addMessageBubble(data.reply, 'theirs', opts);
+      messageHistory.push({ role: 'assistant', content: data.reply, timestamp: ts, isVoice: !!data.replyVoiceFile, voiceFile: data.replyVoiceFile || undefined });
+      finalPetState = petStateFromMood(data.mood);
+      setPetState(finalPetState);
+    } else if (data.error) {
+      addSystemMsg('没听清，可以再说一遍。');
+    }
+    await saveMessages();
+    await updateStatus();
+  } catch (err) {
+    updateVoiceTranscript(localVoiceNode, '语音没发出去，再试一次吧', { failed: true });
+    console.warn('[voice] message failed', err);
+    finalPetState = 'offline';
+  } finally {
+    setPetState(finalPetState);
+  }
+}
+
+function stopVoiceRecord() {
+  if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+}
+
+function setView(view) {
+  currentView = ['memory', 'settings'].includes(view) ? view : 'chat';
+  document.querySelectorAll('.nav-item').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === currentView);
+  });
+  document.querySelectorAll('#mobileNav button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === currentView);
+  });
+  $('mainArea').classList.toggle('memory-mode', currentView === 'memory');
+  $('mainArea').classList.toggle('character-mode', currentView === 'settings');
+  if (currentView === 'memory') renderMemoryWorkspace(null);
+  else if (currentView === 'settings') renderCharacterSettings(characterSettings);
+  else scrollBottom();
+}
+
+function renderMemoryWorkspace(data) {
+  const c = characters.find(x => x.slug === activeSlug);
+  if (!data) {
+    $('memoryPageTitle').textContent = '记忆盒子';
+    $('memoryStatCount').textContent = '--';
+    $('memoryStatUpdated').textContent = '读取中';
+    $('memoryStatRelation').textContent = '--';
+    $('memoryGroupGrid').innerHTML = '<div class="memory-empty">正在加载「' + (c?.name || activeSlug || '当前角色') + '」的记忆...</div>';
+    $('memoryTimeline').innerHTML = '';
+    $('memoryHeatGrid').innerHTML = '';
+    $('memoryGrowthGrid').innerHTML = '';
+    $('memoryScheduleList').innerHTML = '';
+    return;
+  }
+  $('memoryPageTitle').textContent = '记忆盒子';
+  const highlights = Array.isArray(data?.memory_highlights) ? data.memory_highlights : [];
+  const groups = Array.isArray(data?.memory_groups) ? data.memory_groups : [];
+  $('memoryStatCount').textContent = highlights.length ? highlights.length + ' 条' : '0 条';
+  $('memoryStatUpdated').textContent = formatMemoryDate(data?.memory_updated_at || data?.updated_at);
+  $('memoryStatRelation').textContent = $('panelRelation')?.textContent || '长期';
+
+  const groupGrid = $('memoryGroupGrid');
+  groupGrid.innerHTML = groups.length ? groups.map(group => {
+    const text = group.items.slice(0, 3).map(item => escapeHtml(item.text).slice(0, 92)).join('<br>');
+    return '<article class="memory-box"><strong>' + escapeHtml(group.name) + '</strong><p>' + text + '</p></article>';
+  }).join('') : '<div class="memory-empty">还没有提炼出可读的长期记忆。继续聊天或导入聊天记录后，这里会自动整理。</div>';
+
+  const timeline = $('memoryTimeline');
+  timeline.innerHTML = highlights.length ? highlights.slice(0, 8).map(item => {
+    return '<article class="memory-row"><span class="memory-dot"></span><div><div class="memory-row-title">' + escapeHtml(item.group || item.section || '记忆') + '</div><div class="memory-row-text">' + escapeHtml(item.text).slice(0, 150) + '</div></div><span class="memory-row-tag">已整理</span></article>';
+  }).join('') : '<div class="memory-empty">还没有可展示的最近记忆。</div>';
+  renderMemoryCharts(highlights);
+  renderMemorySchedule(highlights);
+}
+
+function renderMemoryCharts(highlights) {
+  const days = [];
+  const today = new Date();
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    days.push({ label: (d.getMonth() + 1) + '/' + d.getDate(), count: 0 });
+  }
+  messageHistory.forEach(msg => {
+    const d = new Date(msg.timestamp || Date.now());
+    const label = (d.getMonth() + 1) + '/' + d.getDate();
+    const day = days.find(x => x.label === label);
+    if (day) day.count += 1;
+  });
+  const maxCount = Math.max(1, ...days.map(d => d.count));
+  $('memoryHeatGrid').innerHTML = days.map(day => {
+    const h = 12 + Math.round((day.count / maxCount) * 58);
+    const color = day.count ? 'background:#b784cc;' : '';
+    return '<div class="heat-day"><div class="heat-bar" style="height:' + h + 'px;' + color + '"></div><span>' + day.label + '</span></div>';
+  }).join('');
+  $('memoryHeatHint').textContent = days.reduce((sum, d) => sum + d.count, 0) + ' 条消息';
+
+  const total = highlights.length;
+  if (total === 0) {
+    $('memoryGrowthGrid').innerHTML = Array.from({length: 7}, (_, i) =>
+      '<div class="growth-bar" title="暂无数据" style="height:8px;opacity:.3"></div>'
+    ).join('');
+  } else {
+    const growth = [0.12, 0.18, 0.26, 0.38, 0.56, 0.76, 1].map(x => Math.max(6, Math.round(total * x)));
+    $('memoryGrowthGrid').innerHTML = growth.map((value, index) => {
+      const h = Math.max(8, Math.min(100, Math.round((value / total) * 100)));
+      return '<div class="growth-bar" title="第' + (index + 1) + '天" style="height:' + h + 'px"></div>';
+    }).join('');
+  }
+  $('memoryGrowthHint').textContent = total + ' 条可用记忆';
+}
+
+function renderMemorySchedule(highlights) {
+  const plans = highlights.filter(item => item.group === '约定与计划').slice(0, 3);
+  $('memoryScheduleList').innerHTML = plans.length ? plans.map(item => {
+    return '<div class="schedule-item"><strong>待确认的约定</strong><span>' + escapeHtml(item.text).slice(0, 90) + '</span></div>';
+  }).join('') : '<div class="memory-empty">暂无日程</div>';
+}
+
+function handleMemoryAction(action) {
+  const copy = { confirm: '已标记为确认记忆。', lock: '已标记为重要记忆，后续会接入持久锁定。', hide: '已暂时隐藏这条记忆，后续会接入删除/恢复。' };
+  addSystemMsg(copy[action] || '记忆操作已记录。');
+}
+
+function getActiveSegment(id) {
+  return document.querySelector('#' + id + ' .segment.active')?.dataset.value || '';
+}
+
+function setActiveSegment(id, value) {
+  document.querySelectorAll('#' + id + ' .segment').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.value === value);
+  });
+}
+
+function setSwitch(id, on) {
+  $(id).classList.toggle('on', !!on);
+  $(id).dataset.value = on ? 'true' : 'false';
+}
+
+function getSwitch(id) {
+  return $(id).dataset.value === 'true';
+}
+
+function renderCharacterSettings(data) {
+  const c = characters.find(x => x.slug === activeSlug);
+  const settings = data?.ui_settings || {};
+  $('settingsAvatar').src = activeSlug ? '/api/characters/' + activeSlug + '/avatar?t=' + Date.now() : '';
+  $('settingsDisplayName').textContent = data?.name || c?.name || '角色设置';
+  $('settingsDisplaySub').textContent = data?.description || c?.description || '调整她在聊天和语音里的表现。';
+  $('settingsName').value = data?.name || c?.name || '';
+  $('settingsDesc').value = data?.description || c?.description || '';
+  $('settingsGender').value = data?.profile?.gender || '';
+  $('settingsOccupation').value = data?.profile?.occupation || '';
+  $('settingsMbti').value = data?.profile?.mbti || '';
+  setActiveSegment('voiceModeSegments', settings.voiceMessageMode || 'random');
+  setActiveSegment('replyModeSegments', settings.replyMode || replyMode || 'schedule');
+  setActiveSegment('styleSegments', settings.stylePreset || 'gentle');
+  setSwitch('settingsProactive', settings.proactiveChat !== false);
+  setSwitch('settingsInnerThought', !!settings.innerThought);
+  setSwitch('settingsStickers', settings.stickers !== false);
+  $('settingsCustomStyle').value = settings.customStyle || '';
+  const voiceText = data?.voice?.ready ? '原声已就绪' : '尚未训练原声';
+  const stickerText = data?.stickers?.count ? ' · ' + data.stickers.count + ' 个表情包' : '';
+  $('settingsVoiceStatus').textContent = voiceText + stickerText;
+  updateVoiceToggle();
+}
+
+async function loadCharacterSettings(slug) {
+  if (!slug) return;
+  try {
+    const data = await api.settings(slug);
+    characterSettings = data;
+    renderCharacterSettings(data);
+  } catch (err) {
+    characterSettings = null;
+    renderCharacterSettings(null);
+    showToast('角色设置暂时没有加载出来');
+  }
+}
+
+async function saveCharacterSettings() {
+  if (!activeSlug) return;
+  const payload = {
+    name: $('settingsName').value.trim(),
+    description: $('settingsDesc').value.trim(),
+    profile: {
+      gender: $('settingsGender').value,
+      occupation: $('settingsOccupation').value.trim(),
+      mbti: $('settingsMbti').value.trim(),
+    },
+    ui_settings: {
+      voiceMessageMode: getActiveSegment('voiceModeSegments') || 'random',
+      replyMode: getActiveSegment('replyModeSegments') || 'schedule',
+      stylePreset: getActiveSegment('styleSegments') || 'gentle',
+      proactiveChat: getSwitch('settingsProactive'),
+      innerThought: getSwitch('settingsInnerThought'),
+      stickers: getSwitch('settingsStickers'),
+      customStyle: $('settingsCustomStyle').value.trim(),
+    },
+  };
+  const btn = $('settingsSaveBtn');
+  const oldText = btn.textContent;
+  btn.textContent = '保存中';
+  btn.disabled = true;
+  try {
+    await api.saveSettings(activeSlug, payload);
+    replyMode = payload.ui_settings.replyMode === 'quiet' ? 'schedule' : payload.ui_settings.replyMode;
+    localStorage.setItem('replyMode', replyMode);
+    updateReplyModeToggle();
+    await loadCharacters();
+    await loadCharacterSettings(activeSlug);
+    showToast('设置已保存');
+  } catch (err) {
+    showToast('设置没有保存成功');
+  } finally {
+    btn.textContent = oldText;
+    btn.disabled = false;
+  }
+}
+
+async function deleteCharacter(slug) {
+  if (!slug) return;
+  const c = characters.find(x => x.slug === slug);
+  const name = c?.name || slug;
+  try {
+    await api.request('/api/characters/' + slug, { method: 'DELETE' });
+    addSystemMsg('已删除「' + name + '」');
+    if (activeSlug === slug) {
+      activeSlug = null;
+      lastMemoryData = null;
+      characterSettings = null;
+      chatHeader.style.display = 'none';
+      $('statusBar').style.display = 'none';
+      inputArea.classList.remove('show');
+      emptyState.style.display = 'flex';
+      messagesEl.innerHTML = '';
+      setView('chat');
+    }
+    await loadCharacters();
+  } catch (err) {
+    alert('暂时删除不了这个角色，请稍后再试。');
+  }
+}
+
+async function loadMemory(slug) {
+  const list = $('memoryList');
+  list.innerHTML = '<div class="memory-card">正在读取记忆...</div>';
+  try {
+    const data = await api.memory(slug);
+    lastMemoryData = data;
+    const highlights = Array.isArray(data.memory_highlights) ? data.memory_highlights : [];
+    $('panelMemoryCount').textContent = highlights.length ? highlights.length + '条' : '0条';
+    list.innerHTML = highlights.length ? highlights.map(item => {
+      const section = item.group ? '<strong style="display:block;margin-bottom:4px;color:#8f54a5;">' + escapeHtml(item.group) + '</strong>' : '';
+      return '<div class="memory-card">' + section + escapeHtml(item.text).slice(0, 160) + '</div>';
+    }).join('') : '<div class="memory-card">还没有提炼出可读的长期记忆。继续聊天或导入聊天记录后，这里会显示具体事实和共同经历。</div>';
+    if (currentView === 'memory') renderMemoryWorkspace(data);
+  } catch (err) {
+    $('panelMemoryCount').textContent = '--';
+    lastMemoryData = null;
+    if (currentView === 'memory') renderMemoryWorkspace(null);
+    list.innerHTML = '<div class="memory-card">记忆加载失败。</div>';
+  }
+}
+
+async function updateStatus() {
+  if (!activeSlug) return;
+  try {
+    const data = await api.status(activeSlug);
+    const mood = moodText[data.mood] || data.mood || '平静';
+    hStatus.textContent = (data.status || '在线') + ' · ' + mood;
+    $('sbMood').textContent = mood;
+    $('sbSchedule').textContent = data.status || data.statusKey || '在线';
+    $('panelMood').textContent = mood;
+    $('panelRelation').textContent = data.emotion?.warmth ? Math.round(data.emotion.warmth * 100) + '%' : '长期';
+  } catch (err) {}
+}
+
+function startStatusPolling() {
+  clearInterval(statusInterval);
+  statusInterval = setInterval(updateStatus, 30000);
+}
+
+function setPetState(state) {
+  window.echoApp?.setPetState?.(state).catch(() => {});
+}
+
+function petStateFromMood(mood) {
+  return ({
+    happy: 'happy',
+    excited: 'happy',
+    sad: 'sad',
+    worried: 'worried',
+    moved: 'moved',
+    shy: 'shy',
+    coquettish: 'coquettish',
+    angry: 'angry',
+    confused: 'thinking',
+    calm: 'idle',
+    relaxed: 'idle'
+  })[mood] || 'idle';
+}
+
+function openCall() {
+  if (!activeSlug) return;
+  setPetState('calling');
+  if (window.echoApp?.openCall) window.echoApp.openCall(activeSlug);
+  else window.open('/call?slug=' + encodeURIComponent(activeSlug), '_blank', 'width=390,height=720');
+}
+
+function updateVoiceToggle() {
+  const mode = getVoiceMessageMode();
+  if ($('btnVoiceToggle')) {
+    $('btnVoiceToggle').classList.toggle('active', mode !== 'off');
+    $('btnVoiceToggle').textContent = mode === 'all' ? '原声全开' : mode === 'random' ? '随机语音' : '语音关闭';
+  }
+  $('sbVoice').textContent = mode === 'all' ? '每条回复使用原声' : mode === 'random' ? '随机发送原声语音条' : '仅语音通话使用原声';
+}
+
+function updateReplyModeToggle() {
+  const instant = replyMode === 'instant';
+  if ($('btnReplyMode')) {
+    $('btnReplyMode').classList.toggle('active', instant);
+    $('btnReplyMode').textContent = instant ? '秒回模式' : '正常作息';
+  }
+  $('sbReplyMode').textContent = instant ? '秒回模式' : '正常作息';
+}
+
+async function openDiagnostics() {
+  if (!activeSlug) return;
+  const wrap = $('diagnosticContent');
+  wrap.className = 'diagnostic-empty';
+  wrap.textContent = '正在读取诊断数据...';
+  openModal('modalDiagnostics');
+  try {
+    const [data, health] = await Promise.all([
+      api.request('/api/characters/' + activeSlug + '/voice-inputs/analysis?limit=10&t=' + Date.now()),
+      api.health(),
+    ]);
+    const summary = data.summary || {};
+    const stats = [
+      ['总数', summary.total ?? 0],
+      ['通过', summary.accepted ?? 0],
+      ['失败', summary.rejected ?? 0],
+      ['含前端数据', summary.hasClientMeta ?? 0],
+    ].map(([label, value]) => '<div class="diagnostic-stat"><b>' + value + '</b>' + label + '</div>').join('');
+    const items = data.items || [];
+    const list = items.length ? items.map(item => {
+      const diagnosis = Array.isArray(item.diagnosis) && item.diagnosis.length ? item.diagnosis.join('；') : '暂无明显异常';
+      const text = item.text ? escapeHtml(item.text).slice(0, 120) : '未识别出文本';
+      const meta = [
+        item.asrMs !== undefined ? 'ASR ' + item.asrMs + 'ms' : null,
+        item.bytes ? Math.round(item.bytes / 1024) + 'KB' : null,
+        item.noSpeechProb !== undefined ? 'noSpeech ' + Number(item.noSpeechProb).toFixed(2) : null,
+        item.avgLogprob !== undefined ? 'logprob ' + Number(item.avgLogprob).toFixed(2) : null,
+      ].filter(Boolean).join(' · ');
+      return '<div class="diagnostic-item"><strong>' + (item.accepted ? '已通过' : '未通过') + ' · ' + escapeHtml(item.file || 'voice-input') + '</strong>' +
+        '<div>' + text + '</div><div class="diagnostic-meta">' + escapeHtml(meta || '暂无耗时数据') + '<br>' + escapeHtml(diagnosis) + '</div></div>';
+    }).join('') : '<div class="diagnostic-empty">还没有语音输入记录。先打一通语音电话或发送语音消息。</div>';
+    wrap.className = '';
+    const service = '<div class="diagnostic-item"><strong>服务状态 · v' + escapeHtml(health.version || '0.9.1') + '</strong>' +
+      '<div>回复图 ' + (health.replyGraph?.ready ? '可用' : '未就绪') + ' · 语音 ' + (health.voice?.ttsReady ? '可用' : '未就绪') + '</div></div>';
+    wrap.innerHTML = '<div class="diagnostic-summary">' + stats + '</div><div class="diagnostic-list">' + service + list + '</div>';
+  } catch (err) {
+    wrap.className = 'diagnostic-empty';
+    wrap.textContent = '诊断数据暂时没有读取出来。';
+    console.warn('[diagnostics] load failed', err);
+  }
+}
+
+function renderStickers() {
+  const panel = $('stickerPanel');
+  panel.innerHTML = '';
+  STICKERS.forEach(s => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'sticker-item';
+    item.textContent = s;
+    item.onclick = () => {
+      inputEl.value += s;
+      panel.classList.remove('show');
+    };
+    panel.appendChild(item);
+  });
+}
+
+function handleGiftAction(action) {
+  $('giftPanel').classList.remove('show');
+  if (!activeSlug) return;
+  if (action === 'call') {
+    openCall();
+    return;
+  }
+  if (action === 'album' || action === 'camera') {
+    addSystemMsg('图片输入会在下一阶段接入。');
+    return;
+  }
+  if (action === 'background') {
+    addSystemMsg('聊天背景会在角色设置里开放。');
+    return;
+  }
+  if (action === 'feed') {
+    inputEl.value = inputEl.value ? inputEl.value + ' 给你投喂一点甜的。' : '给你投喂一点甜的。';
+    inputEl.focus();
+    return;
+  }
+  if (action === 'mood-play') {
+    addSystemMsg('情绪玩法会和关系状态一起接入。');
+    return;
+  }
+  if (action === 'new-chat') {
+    addSystemMsg('已开启新的聊天节奏，长期记忆不会删除。');
+    return;
+  }
+}
+
+function showImport(action) {
+  if (!activeSlug) return;
+  if (action === 'diagnostics') {
+    openDiagnostics();
+    return;
+  }
+  importAction = action;
+  importFileData = null;
+  importFiles = null;
+  const titles = { persona: '导入人设', history: '导入聊天记录', 'voice-train': '训练声音', avatar: '更换头像' };
+  const hints = { persona: '选择 .md 或 .txt 文件。', history: '选择 .txt 或 .json 聊天记录。', 'voice-train': '选择她的 wav/mp3 原声，可多选。', avatar: '选择头像图片。' };
+  const accepts = { persona: '.md,.txt', history: '.txt,.json', 'voice-train': '.mp3,.wav', avatar: '.jpg,.jpeg,.png,.webp,.gif' };
+  $('importTitle').textContent = titles[action] || '导入';
+  $('importHint').textContent = hints[action] || '';
+  $('importDrop').textContent = '选择文件';
+  $('importDrop').classList.remove('has-file');
+  $('importFileInput').value = '';
+  $('importFileInput').accept = accepts[action] || '*/*';
+  $('importFileInput').multiple = action === 'voice-train';
+  $('importKeywords').style.display = action === 'voice-train' ? 'block' : 'none';
+  $('importExtraLabel').style.display = action === 'voice-train' ? 'block' : 'none';
+  $('importProgressWrap').classList.remove('show');
+  $('importPreview').style.display = 'none';
+  openModal('modalImport');
+}
+
+async function confirmImport() {
+  if (!activeSlug || !importFileData) return;
+  const fill = $('importProgressFill');
+  const text = $('importProgressText');
+  $('importProgressWrap').classList.add('show');
+  fill.style.width = '20%';
+  text.textContent = '处理中...';
+  try {
+    if (importAction === 'avatar') {
+      const b64 = await fileToBase64(importFileData);
+      await api.request('/api/characters/' + activeSlug + '/import/avatar', { method: 'POST', body: { image: b64 }, timeoutMs: 120000 });
+    } else if (importAction === 'persona') {
+      const content = await importFileData.text();
+      await api.request('/api/characters/' + activeSlug + '/import/persona', { method: 'POST', body: { content }, timeoutMs: 120000 });
+    } else if (importAction === 'history') {
+      const content = await importFileData.text();
+      await api.request('/api/characters/' + activeSlug + '/import/history', { method: 'POST', body: { content }, timeoutMs: 120000 });
+    } else if (importAction === 'voice-train') {
+      const files = importFiles || [importFileData];
+      const audios = [];
+      for (const file of files) audios.push(await fileToBase64(file));
+      const refTexts = $('importKeywords').value.split('|').map(x => x.trim()).filter(Boolean);
+      await api.request('/api/characters/' + activeSlug + '/voice/train', { method: 'POST', body: { audios, refTexts }, timeoutMs: 5 * 60 * 1000 });
+      await api.request('/api/characters/' + activeSlug + '/voice-cache/generate', { method: 'POST', timeoutMs: 5 * 60 * 1000 }).catch(() => {});
+    }
+    fill.style.width = '100%';
+    text.textContent = '完成';
+    closeModal('modalImport');
+    await loadCharacters();
+    if (activeSlug) await switchContact(activeSlug, { force: true });
+  } catch (err) {
+    text.textContent = '导入没有完成';
+    showToast('文件导入失败，可以稍后重试');
+    console.warn('[import] failed', err);
+  }
+}
+
+function fileToBase64(file) {
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onload = e => resolve(String(e.target.result).split(',')[1]);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function createCharacter() {
+  const name = $('ncName').value.trim();
+  if (!name) return;
+  $('ncProgress').classList.add('show');
+  $('ncProgressFill').style.width = '20%';
+  $('ncProgressText').textContent = '创建角色...';
+  try {
+    const data = await api.request('/api/characters', {
+      method: 'POST',
+      body: { name, description: $('ncDesc').value.trim() },
+    });
+    if (!data.slug) throw new Error('角色创建失败');
+    const personaFile = $('ncPersonaFile').files?.[0];
+    const historyFile = $('ncHistoryFile').files?.[0];
+    if (personaFile) {
+      $('ncProgressFill').style.width = '48%';
+      $('ncProgressText').textContent = '导入人设...';
+      await api.request('/api/characters/' + data.slug + '/import/persona', { method: 'POST', body: { content: await personaFile.text() }, timeoutMs: 120000 });
+    }
+    if (historyFile) {
+      $('ncProgressFill').style.width = '76%';
+      $('ncProgressText').textContent = '导入聊天记录...';
+      await api.request('/api/characters/' + data.slug + '/import/history', { method: 'POST', body: { content: await historyFile.text() }, timeoutMs: 120000 });
+    }
+    $('ncProgressFill').style.width = '100%';
+    $('ncProgressText').textContent = '完成';
+    closeModal('modalNewContact');
+    await loadCharacters();
+    await switchContact(data.slug);
+  } catch (error) {
+    $('ncProgressText').textContent = '创建没有完成';
+    showToast(error.message || '角色创建失败');
+  }
+}
+
+function openModal(id) {
+  const modal = $(id);
+  if (!modal) return;
+  activeModalOpener = document.activeElement;
+  modal.classList.add('show');
+  const focusTarget = modal.querySelector('input:not([type="file"]), textarea, button, [tabindex="0"]');
+  setTimeout(() => focusTarget?.focus(), 0);
+}
+
+function closeModal(id) {
+  const modal = $(id);
+  if (!modal) return;
+  modal.classList.remove('show');
+  activeModalOpener?.focus?.();
+  activeModalOpener = null;
+}
+
+function keepFocusInsideModal(event) {
+  if (event.key !== 'Tab') return;
+  const modal = document.querySelector('.modal-overlay.show');
+  if (!modal) return;
+  const focusable = Array.from(modal.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]'))
+    .filter(node => node.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+async function init() {
+  renderStickers();
+  await checkHealth({ quiet: true });
+  await loadCharacters();
+  updateVoiceToggle();
+  updateReplyModeToggle();
+  sendBtn.onclick = () => sendMessage();
+  inputEl.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } };
+  inputEl.oninput = () => {
+    inputEl.style.height = 'auto';
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 118) + 'px';
+    saveDraft();
+  };
+  $('btnRefresh').onclick = loadCharacters;
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    btn.onclick = () => {
+      setView(btn.dataset.view);
+      document.body.classList.remove('mobile-contacts-open');
+      if (btn.dataset.view === 'memory' && activeSlug) loadMemory(activeSlug);
+      if (btn.dataset.view === 'settings' && activeSlug) loadCharacterSettings(activeSlug);
+    };
+  });
+  document.querySelectorAll('#mobileNav button[data-view]').forEach(btn => {
+    btn.onclick = () => {
+      setView(btn.dataset.view);
+      if (btn.dataset.view === 'memory' && activeSlug) loadMemory(activeSlug);
+      if (btn.dataset.view === 'settings' && activeSlug) loadCharacterSettings(activeSlug);
+    };
+  });
+  if ($('btnCall')) $('btnCall').onclick = openCall;
+  if ($('btnVoiceToggle')) $('btnVoiceToggle').onclick = () => { setView('settings'); if (activeSlug) loadCharacterSettings(activeSlug); };
+  if ($('btnReplyMode')) $('btnReplyMode').onclick = () => {
+    replyMode = replyMode === 'instant' ? 'schedule' : 'instant';
+    localStorage.setItem('replyMode', replyMode);
+    updateReplyModeToggle();
+  };
+  if ($('openAsrTestBtn')) $('openAsrTestBtn').onclick = () => window.open('/asr-test?slug=' + encodeURIComponent(activeSlug || 'xiaoyu'), '_blank', 'width=520,height=760');
+  $('btnImport').onclick = e => { e.stopPropagation(); setView('settings'); if (activeSlug) loadCharacterSettings(activeSlug); };
+  $('btnMobileContacts').onclick = () => document.body.classList.add('mobile-contacts-open');
+  $('btnCloseContacts').onclick = () => document.body.classList.remove('mobile-contacts-open');
+  $('btnHeaderMore').onclick = e => {
+    e.stopPropagation();
+    const open = !$('importMenu').classList.contains('show');
+    $('importMenu').classList.toggle('show', open);
+    $('btnHeaderMore').setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
   document.querySelectorAll('#importMenu .im-item').forEach(el => { el.onclick = () => { $('importMenu').classList.remove('show'); showImport(el.dataset.action); }; });
-  $('voiceRecordBtn').onmousedown = startVoiceRecord;
-  $('voiceRecordBtn').onmouseup = stopVoiceRecord;
-  $('voiceRecordBtn').onmouseleave = stopVoiceRecord;
-  $('btnNewContact').onclick = () => {
-    $('ncName').value = ''; $('ncDesc').value = ''; $('ncPersonaFile').value = ''; $('ncHistoryFile').value = '';
-    $('ncPersonaDrop').textContent = '点击选文件'; $('ncPersonaDrop').classList.remove('has-file');
-    $('ncHistoryDrop').textContent = '点击选文件'; $('ncHistoryDrop').classList.remove('has-file');
-    $('ncProgress').classList.remove('show'); openModal('modalNewContact');
+  document.querySelectorAll('#giftPanel .gift-item').forEach(el => { el.onclick = () => handleGiftAction(el.dataset.action); });
+  document.querySelectorAll('.segmented .segment').forEach(btn => {
+    btn.onclick = () => {
+      btn.parentElement.querySelectorAll('.segment').forEach(x => x.classList.remove('active'));
+      btn.classList.add('active');
+    };
+  });
+  document.querySelectorAll('.switch').forEach(btn => {
+    btn.onclick = () => setSwitch(btn.id, btn.dataset.value !== 'true');
+  });
+  $('settingsSaveBtn').onclick = saveCharacterSettings;
+  $('settingsAvatarBtn').onclick = () => activeSlug && showImport('avatar');
+  $('settingsImportPersona').onclick = () => activeSlug && showImport('persona');
+  $('settingsTrainVoice').onclick = () => activeSlug && showImport('voice-train');
+  $('settingsDeleteChar').onclick = async () => {
+    if (!activeSlug) return;
+    const c = characters.find(x => x.slug === activeSlug);
+    if (!confirm('确定要删除「' + (c?.name || activeSlug) + '」吗？\n\n这会永久删除她的所有记忆、聊天记录和设置，不可恢复。')) return;
+    if (!confirm('再次确认：删除「' + (c?.name || activeSlug) + '」？')) return;
+    await deleteCharacter(activeSlug);
   };
+  $('memoryWorkspace').onclick = e => {
+    const btn = e.target.closest('.memory-action');
+    if (btn) handleMemoryAction(btn.dataset.action);
+  };
+  $('stickerToggle').onclick = () => $('stickerPanel').classList.toggle('show');
+  $('giftBtn').onclick = e => { e.stopPropagation(); $('giftPanel').classList.toggle('show'); };
+  $('voiceRecordBtn').onpointerdown = e => { e.preventDefault(); $('voiceRecordBtn').setPointerCapture?.(e.pointerId); startVoiceRecord(); };
+  $('voiceRecordBtn').onpointerup = stopVoiceRecord;
+  $('voiceRecordBtn').onpointercancel = stopVoiceRecord;
+  $('voiceRecordBtn').onkeydown = e => {
+    if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); startVoiceRecord(); }
+  };
+  $('voiceRecordBtn').onkeyup = e => {
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); stopVoiceRecord(); }
+  };
+  $('btnNewContact').onclick = () => openModal('modalNewContact');
+  $('ncCreateBtn').onclick = createCharacter;
   $('ncPersonaDrop').onclick = () => $('ncPersonaFile').click();
-  $('ncPersonaFile').onchange = e => { const f = e.target.files[0]; if (f) { $('ncPersonaDrop').textContent = '✅ '+f.name; $('ncPersonaDrop').classList.add('has-file'); } };
   $('ncHistoryDrop').onclick = () => $('ncHistoryFile').click();
-  $('ncHistoryFile').onchange = e => { const f = e.target.files[0]; if (f) { $('ncHistoryDrop').textContent = '✅ '+f.name; $('ncHistoryDrop').classList.add('has-file'); } };
-  // import
+  $('ncPersonaFile').onchange = e => { const f = e.target.files[0]; if (f) { $('ncPersonaDrop').textContent = f.name; $('ncPersonaDrop').classList.add('has-file'); } };
+  $('ncHistoryFile').onchange = e => { const f = e.target.files[0]; if (f) { $('ncHistoryDrop').textContent = f.name; $('ncHistoryDrop').classList.add('has-file'); } };
   $('importDrop').onclick = () => $('importFileInput').click();
+  $('importConfirmBtn').onclick = confirmImport;
   $('importFileInput').onchange = e => {
-    const files = e.target.files; if (!files||files.length===0) return;
-    if (files.length>1) { importFiles = Array.from(files); importFileData = files[0]; $('importDrop').textContent = '✅ '+files.length+'个文件'; }
-    else { importFileData = files[0]; importFiles = null; $('importDrop').textContent = '✅ '+files[0].name+' ('+(files[0].size>1048576?(files[0].size/1048576).toFixed(1)+'MB':(files[0].size/1024).toFixed(1)+'KB')+')'; }
-    $('importDrop').classList.add('has-file'); $('importConfirmBtn').style.display = '';
-    $('importPreview').style.display = 'block'; $('importPreview').textContent = importAction==='stickers'?files.length+'个表情':(importAction==='voice-train'?'🎙 语音克隆训练文件':'📄 文件已选择');
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    importFiles = files.length > 1 ? files : null;
+    importFileData = files[0];
+    $('importDrop').textContent = files.length > 1 ? files.length + ' 个文件已选择' : files[0].name;
+    $('importDrop').classList.add('has-file');
+    $('importPreview').style.display = 'block';
+    $('importPreview').textContent = importAction === 'voice-train' ? '训练完成后会自动刷新原声短反馈缓存。' : '文件已选择。';
   };
-  // modals
-  document.querySelectorAll('.modal-overlay').forEach(el => { el.onclick = e => { if (e.target===el) closeModal(el.id); }; });
-  // user avatar
   $('sidebarUser').onclick = () => $('avatarFileInput').click();
   $('avatarFileInput').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
-    const reader = new FileReader();
-    reader.onload = async ev => {
-      const b64 = ev.target.result.split(',')[1];
-      await fetch('/api/user/avatar', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({image:b64}) });
-      $('sidebarAvatar').src = '/avatar/user?t='+Date.now(); $('sidebarAvatar').style.display = '';
-    };
-    reader.readAsDataURL(f);
+    const f = e.target.files[0];
+    if (!f) return;
+    const image = await fileToBase64(f);
+    await api.request('/api/user/avatar', { method: 'POST', body: { image }, timeoutMs: 120000 });
+    $('sidebarAvatar').src = '/avatar/user?t=' + Date.now();
   };
-  } catch(e) { console.error('Init error:', e); }
+  $('voiceContextTranscribe').onclick = event => {
+    event.stopPropagation();
+    if (activeVoiceContextNode) toggleVoiceTranscript(activeVoiceContextNode);
+    closeVoiceContextMenu();
+  };
+  document.addEventListener('click', () => {
+    $('importMenu').classList.remove('show');
+    $('btnHeaderMore').setAttribute('aria-expanded', 'false');
+    $('giftPanel').classList.remove('show');
+    closeVoiceContextMenu();
+  });
+  document.addEventListener('scroll', closeVoiceContextMenu, true);
+  document.querySelectorAll('.modal-overlay').forEach(el => el.onclick = e => { if (e.target === el) closeModal(el.id); });
+  document.querySelectorAll('[data-close-modal]').forEach(btn => { btn.onclick = () => closeModal(btn.dataset.closeModal); });
+  document.addEventListener('keydown', e => {
+    keepFocusInsideModal(e);
+    if (e.key === 'Escape') {
+      const modal = document.querySelector('.modal-overlay.show');
+      if (modal) closeModal(modal.id);
+      else if (!$('voiceContextMenu').hidden) closeVoiceContextMenu();
+      else document.body.classList.remove('mobile-contacts-open');
+    }
+  });
+  $('connectionRetry').onclick = async () => {
+    if (await checkHealth({ quiet: false })) await loadCharacters();
+  };
+  healthInterval = setInterval(() => checkHealth({ quiet: true }), 15000);
 }
-init().catch(e => console.error('Init failed:', e));
+
+init().catch(err => {
+  console.error(err);
+  setConnectionState(false, '灵犀没有完成启动');
+  showToast('启动没有完成，可以点击重试');
+});
 </script>
 </body>
 </html>
