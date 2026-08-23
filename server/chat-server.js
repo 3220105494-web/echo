@@ -1,5 +1,5 @@
 /**
- * Echo Chat Server v2
+ * 灵犀 Chat Server v2
  * =================
  * 新功能：
  *  1. 时间感知 — system prompt 注入当前精确时间
@@ -11,7 +11,7 @@
  *  7. 记忆学习优化 — 更频繁提取(3条/次)
  *
  * 启动：node chat-server.js
- * 访问：http://localhost:3456
+ * 访问：http://localhost:3466
  */
 
 const http = require('http');
@@ -19,11 +19,70 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const memoryExtractor = require(path.join(__dirname, '..', '.claude/skills/echo', 'tools', 'memory_extractor.js'));
-const lifeEngine = require(path.join(__dirname, '..', '.claude/skills/echo', 'tools', 'life_engine.js'));
+const { createChatTrace } = require('./core/chat-trace');
+const { createLlmProvider } = require('./providers/llm-provider');
+const { createCharacterMemoryRepository } = require('./repositories/character-memory-repository');
+const { createEmotionEngine } = require('./services/emotion-engine');
+const { createReplyQualityPolicy } = require('./services/reply-quality-policy');
+const { createVoicePlanner } = require('./services/voice-planner');
+const { createVoiceProviderRuntime } = require('./audio/voice-provider-runtime');
+const { evaluateVoiceTextConsistency } = require('./services/voice-text-consistency');
+const { evaluateVoiceDuration, readWavInfo } = require('./services/voice-audio-quality');
+const { createShadowReplyRuntime, createReplyRuntime } = require('./graphs/reply-graph');
+const { ensureNovelReply } = require('./services/semantic-novelty');
+const { createQualityGateFallback } = require('./services/quality-gate-fallback');
+const {
+  createReplyPlan,
+  splitIntentUnits,
+} = require('./features/natural-conversation-flow');
 
-const PORT = 3456;
+const CHAT_TRACE_FILE = process.env.ECHO_CHAT_TRACE_FILE
+  || path.join(__dirname, '..', '.codex_tmp', 'logs', 'chat-trace.jsonl');
+const chatTrace = createChatTrace({ filePath: CHAT_TRACE_FILE });
+const appendChatTrace = entry => chatTrace.append(entry);
+let emotionEngine = null;
+
+try {
+  const dotenv = require('dotenv');
+  dotenv.config({ path: path.join(__dirname, '..', '.env') });
+  dotenv.config({ path: path.join(__dirname, '..', '.env.local'), override: true });
+} catch (e) {}
+
+// 工具/资源路径（兼容开发 + 打包）
+function resolveToolPath(relativePath) {
+  const dev = path.join(__dirname, '..', '.claude', 'skills', 'echo', relativePath);
+  if (fs.existsSync(dev)) return dev;
+  const prod = path.join(__dirname, '.claude', 'skills', 'echo', relativePath);
+  if (fs.existsSync(prod)) return prod;
+  return dev; // fallback
+}
+const memoryExtractor = require(resolveToolPath('tools/memory_extractor.js'));
+const lifeEngine = require(resolveToolPath('tools/life_engine.js'));
+
+const PORT = Number(
+  process.env.ECHO_ISOLATED_SERVER_PORT
+  || process.env.ECHO_SERVER_PORT
+  || process.env.PORT
+  || 3466,
+);
 global.serverPort = PORT;
+const SERVER_STARTED_AT = Date.now();
+
+const ASR_PROVIDER = String(process.env.ASR_PROVIDER || 'local_whisper').trim().toLowerCase();
+const LLM_PROVIDER = String(process.env.LLM_PROVIDER || 'deepseek').trim().toLowerCase();
+const VOICE_LLM_PROVIDER = String(process.env.VOICE_LLM_PROVIDER || LLM_PROVIDER).trim().toLowerCase();
+const TTS_PROVIDER = String(process.env.TTS_PROVIDER || 'hybrid').trim().toLowerCase();
+const SPEECH_STACK_MODE = String(process.env.SPEECH_STACK_MODE || 'local_first').trim().toLowerCase();
+const EDGE_TTS_WORKER_ENABLED = process.env.ECHO_EDGE_TTS_WORKER === '1';
+const VOLCENGINE_APP_ID = process.env.VOLCENGINE_APP_ID || process.env.VOLC_APP_ID || '';
+const VOLCENGINE_ACCESS_TOKEN = process.env.VOLCENGINE_ACCESS_TOKEN || process.env.VOLCENGINE_ACCESS_KEY || process.env.VOLC_ACCESS_TOKEN || process.env.VOLC_ACCESS_KEY || '';
+const VOLCENGINE_SECRET_KEY = process.env.VOLCENGINE_SECRET_KEY || process.env.VOLCENGINE_ACCESS_SECRET || process.env.VOLC_SECRET_KEY || process.env.VOLC_ACCESS_SECRET || '';
+const VOLCENGINE_ASR_RESOURCE_ID = process.env.VOLCENGINE_ASR_RESOURCE_ID || process.env.VOLC_ASR_RESOURCE_ID || 'volc.bigasr.sauc.duration';
+const VOLCENGINE_ASR_WS_URL = process.env.VOLCENGINE_ASR_WS_URL || process.env.VOLC_ASR_WS_URL || 'wss://openspeech.bytedance.com/api/v3/sauc/bigmodel';
+const VOLCENGINE_TTS_RESOURCE_ID = process.env.VOLCENGINE_TTS_RESOURCE_ID || process.env.VOLC_TTS_RESOURCE_ID || 'seed-tts-2.0';
+const VOLCENGINE_TTS_URL = process.env.VOLCENGINE_TTS_URL || process.env.VOLC_TTS_URL || 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
+const VOLCENGINE_TTS_WS_URL = process.env.VOLCENGINE_TTS_WS_URL || process.env.VOLC_TTS_WS_URL || 'wss://openspeech.bytedance.com/api/v3/tts/unidirectional/stream';
+const VOLCENGINE_TTS_VOICE_TYPE = process.env.VOLCENGINE_TTS_VOICE_TYPE || process.env.VOLC_TTS_VOICE_TYPE || '';
 
 // ========== 记忆提取配置（3条触发，更快反馈） ==========
 const MEMORY_EXTRACT_INTERVAL = 3;
@@ -69,129 +128,242 @@ function cleanTextForTTS(text) {
     .trim();
 }
 
-// 将情绪风格映射为 Qwen3-TTS 中文指令
-function getEmotionInstruct(text) {
+// 将情绪风格映射为 Qwen3-TTS 中文指令（综合文本+角色心情）
+function getEmotionInstruct(text, slug) {
   const t = text || '';
+  // 1. 文本关键词检测
   if (/哈哈|开心|笑|嘿嘿|嘻|好玩|快乐|耶/.test(t)) return '用非常开心兴奋的语气说话';
   if (/想你|爱你|喜欢|爱|亲亲|抱抱|想|宝贝|宝宝/.test(t)) return '用温柔撒娇的语气说话';
   if (/难过|伤心|哭|TT|呜呜|心疼|不开心/.test(t)) return '用低沉难过的语气说话';
   if (/生气|烦|滚|讨厌|别烦|走开/.test(t)) return '用生气不耐烦的语气说话';
-  return null; // 默认不加指令，让模型自己判断
+  // 2. 角色当前心情
+  if (slug) {
+    try {
+      const mood = getDominantMood(slug);
+      if (mood === 'happy') return '用开心的语气说话';
+      if (mood === 'angry') return '用生气不耐烦的语气说话';
+      if (mood === 'sad') return '用低沉难过的语气说话';
+    } catch(e) {}
+  }
+  return null; // 默认不加指令
 }
 
-// ========== 情绪系统 ==========
-const emotionState = {}; // slug -> { happy, angry, sad, calm, lastUpdate }
+// ========== 情绪引擎 v2 — 10 状态 + 转移概率矩阵 + 亲密度 ==========
+const EMOTIONS = ['happy', 'shy', 'sad', 'angry', 'coquettish', 'excited', 'playful', 'tender', 'moved', 'confused', 'calm', 'relaxed', 'worried', 'tired', 'annoyed', 'embarrassed', 'surprised', 'relieved'];
+const EMOTION_LABEL = { happy:'开心', shy:'害羞', sad:'难过', angry:'生气', coquettish:'撒娇', excited:'兴奋', playful:'调皮', tender:'温柔', moved:'感动', confused:'困惑', calm:'平静', relaxed:'安心', worried:'担心', tired:'疲惫', annoyed:'不耐烦', embarrassed:'尴尬', surprised:'惊讶', relieved:'松了一口气' };
+const EMOTION_EMOJI = { happy:'😊', shy:'🫣', sad:'😢', angry:'💢', coquettish:'🥺', excited:'🤩', playful:'😏', tender:'🌷', moved:'🥹', confused:'😵', calm:'😌', relaxed:'☺️', worried:'😟', tired:'😮‍💨', annoyed:'🙄', embarrassed:'😳', surprised:'😯', relieved:'😌' };
+
+// 转移概率矩阵：当前 -> 下一状态的相对权重
+const TRANSITION = {
+  calm:      { happy:4, shy:2, coquettish:1, relaxed:3, excited:1 },
+  happy:     { happy:4, excited:3, coquettish:2, calm:2, shy:1 },
+  shy:       { shy:3, happy:2, calm:2, coquettish:2, worried:1 },
+  sad:       { calm:3, coquettish:2, worried:2, shy:1, happy:1 },
+  angry:     { calm:3, sad:2, angry:2, confused:1, happy:1 },
+  coquettish:{ coquettish:3, happy:3, shy:2, excited:1 },
+  excited:   { happy:4, coquettish:2, calm:2, excited:2 },
+  confused:  { calm:3, shy:2, confused:2, happy:1 },
+  relaxed:   { relaxed:4, calm:3, shy:2, happy:1, coquettish:1 },
+  worried:   { calm:3, sad:2, confused:2, coquettish:1 },
+};
+
+function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
 function loadEmotion(slug) {
   try {
     const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'emotion.json');
     if (fs.existsSync(file)) {
-      const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
-      if (data.happy !== undefined) return data;
+      const d = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      if (d.current && EMOTIONS.includes(d.current)) return d;
     }
   } catch (e) {}
-  return { happy: 60, angry: 5, sad: 10, calm: 25, lastUpdate: Date.now() };
+  return null;
 }
 function saveEmotion(slug, e) {
+  if (emotionEngine) return emotionEngine.save(slug, e);
   try {
     const dir = path.join(ECHOES_DIR_ROOT, slug, 'data');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'emotion.json'), JSON.stringify(e, null, 2), 'utf-8');
   } catch (err) {}
 }
-function getEmotion(slug) {
+function getEmotionState(slug) {
+  if (emotionEngine) return emotionEngine.getState(slug);
   if (!emotionState[slug]) {
-    emotionState[slug] = loadEmotion(slug);
+    emotionState[slug] = loadEmotion(slug) || {
+      current: 'calm', intensity: 0.5, warmth: 0.6,
+      sentimentBuffer: [], interactionCount: 0, positiveCount: 0,
+      turnsInMood: 0, previousMood: null, lastMoodChangeAt: Date.now(), lastUpdate: Date.now(),
+    };
   }
   return emotionState[slug];
 }
-function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+const emotionState = {};
 
-// 环境扰动：每天根据天气+时间调整情绪
-function applyEnvPerturbation(slug) {
-  const e = getEmotion(slug);
-  const now = new Date();
-  const hour = now.getHours();
-  const day = now.getDay();
-  const isWeekend = day === 0 || day === 6;
-
-  // 天气影响
-  if (weatherCache) {
-    const d = (weatherCache.weatherDesc || '').toLowerCase();
-    if (d.includes('晴') || d.includes('sunny') || d.includes('clear')) e.happy = clamp(e.happy + 15, 0, 100);
-    if (d.includes('雨') || d.includes('rain')) e.happy = clamp(e.happy - 10, 0, 100);
-    if (d.includes('阴') || d.includes('overcast')) e.happy = clamp(e.happy - 5, 0, 100);
-  }
-  // 周末
-  if (isWeekend) e.happy = clamp(e.happy + 8, 0, 100);
-  // 深夜
-  if (hour >= 23 || hour < 5) e.calm = clamp(e.calm + 10, 0, 100);
-  // 清晨
-  if (hour >= 5 && hour < 8) e.happy = clamp(e.happy - 5, 0, 100);
-
-  // 归一化
-  const total = e.happy + e.angry + e.sad + e.calm;
-  e.happy = Math.round(e.happy / total * 100);
-  e.angry = Math.round(e.angry / total * 100);
-  e.sad = Math.round(e.sad / total * 100);
-  e.calm = 100 - e.happy - e.angry - e.sad;
-  e.lastUpdate = Date.now();
-  saveEmotion(slug, e);
+// 简单情感分析
+function analyzeSentiment(text) {
+  const pos = ['喜欢','爱','开心','好','棒','谢谢','想','美','可爱','哈哈','嘿嘿','嗯嗯','抱抱','亲','暖','甜','宝','乖','❤','😊','🥺','😘','✨','宝宝','亲亲','爱你','想你'];
+  const neg = ['烦','累','难过','不开心','讨厌','滚','别','不想','生气','压力','痛苦','焦虑','无聊','随便','算了','骗','撒谎','分手'];
+  let pc = 0, nc = 0;
+  for (const w of pos) if (text.includes(w)) pc++;
+  for (const w of neg) if (text.includes(w)) nc++;
+  if (pc + nc === 0) return 0.05;
+  return (pc - nc) / (pc + nc + 1);
 }
 
-// 对话驱动情绪变化
-function applyChatEmotion(slug, userText) {
-  const e = getEmotion(slug);
-  const t = userText || '';
-  if (/爱你|喜欢你|想你|宝贝|宝宝|亲亲|抱抱|可爱|好喜欢你/.test(t)) {
-    e.happy = clamp(e.happy + 10, 0, 100); e.angry = clamp(e.angry - 10, 0, 100);
+// 直接触发检测
+function detectEmotionTrigger(text) {
+  const triggers = {
+    excited: ['惊喜','礼物','出去玩','过来','见面','真的吗','哇'],
+    shy: ['可爱','漂亮','喜欢','想你了','爱你','老婆','宝宝'],
+    coquettish: ['抱抱','亲亲','撒娇','想要','陪我','不理','哄'],
+    sad: ['分手','离开','不要你','不喜欢','讨厌你','累了'],
+    angry: ['骗','撒谎','说实话','为什么','又这样'],
+    worried: ['生病','加班','熬夜','不开心','难受','不舒服','胃疼','胃痛','头疼','没吃饭','没好好吃饭','累'],
+    confused: ['什么意思','没听懂','听不懂','不明白'],
+    happy: ['哈哈','好笑','有趣','开心','好玩'],
+  };
+  for (const [emotion, words] of Object.entries(triggers)) {
+    if (words.some(w => text.includes(w))) return emotion;
   }
-  if (/对不起|我错了|原谅|抱歉/.test(t)) {
-    e.angry = clamp(e.angry - 5, 0, 100); e.sad = clamp(e.sad - 3, 0, 100);
+  return null;
+}
+
+// 采样下一情绪
+function sampleNextEmotion(state, timeBias, sentimentMods, directTrigger) {
+  if (directTrigger && Math.random() < 0.7) return directTrigger;
+
+  const base = TRANSITION[state.current] || {};
+  const weights = {};
+  for (const [emotion, weight] of Object.entries(base)) {
+    let w = weight + (Math.random() - 0.5) * 0.6;
+    w += (timeBias[emotion] || 0) * 3;
+    w += (sentimentMods[emotion] || 0) * 3;
+    w += (1 - state.warmth) * 0.5 * (emotion === 'shy' || emotion === 'confused' ? 1 : 0);
+    weights[emotion] = Math.max(0.05, w);
   }
-  if (/骗|撒谎|隐瞒|出轨|撩骚|别的女生|公开|密码/.test(t)) {
-    e.angry = clamp(e.angry + 15, 0, 100); e.happy = clamp(e.happy - 10, 0, 100);
+
+  const total = Object.values(weights).reduce((a, b) => a + b, 0);
+  let r = Math.random() * total, cumulative = 0;
+  for (const [emotion, w] of Object.entries(weights)) {
+    cumulative += w;
+    if (r <= cumulative) return emotion;
   }
-  if (/分手|算了|不聊了|不想说/.test(t)) {
-    e.sad = clamp(e.sad + 15, 0, 100); e.happy = clamp(e.happy - 5, 0, 100);
+  return 'calm';
+}
+
+// 更新情绪（对话驱动）
+function updateEmotion(slug, userText) {
+  if (emotionEngine) return emotionEngine.update(slug, userText);
+  const st = getEmotionState(slug);
+  const policy = readCharacterMeta(slug).emotion_policy || {};
+  const inertia = clamp(Number(policy.inertia ?? 0.62), 0, 0.98);
+  const minimumTurns = Math.max(0, Number(policy.minimum_turns_per_mood ?? 1));
+  const smoothing = clamp(Number(policy.transition_smoothing ?? 0.3), 0.05, 0.8);
+  st.interactionCount = (st.interactionCount || 0) + 1;
+  st.turnsInMood = Number(st.turnsInMood || 0);
+
+  const sentiment = analyzeSentiment(userText);
+  const buf = st.sentimentBuffer || [];
+  buf.push(sentiment);
+  if (buf.length > 10) buf.shift();
+  st.sentimentBuffer = buf;
+  const avgSentiment = buf.reduce((a, b) => a + b, 0) / buf.length;
+  if (sentiment > 0.3) st.positiveCount = (st.positiveCount || 0) + 1;
+
+  // 亲密度
+  st.warmth = clamp((st.warmth || 0.6) + sentiment * 0.02 + 0.001, 0.1, 1.0);
+
+  // 时间偏差
+  const hour = new Date().getHours();
+  let timeBias = {};
+  if (hour >= 6 && hour < 10) timeBias = { happy: 0.15, excited: 0.05 };
+  else if (hour >= 18 && hour < 23) timeBias = { coquettish: 0.1, relaxed: 0.05 };
+  else if (hour >= 23 || hour < 6) timeBias = { relaxed: 0.1, shy: 0.05, coquettish: 0.05 };
+
+  // 情感修正
+  let sentimentMods = {};
+  if (avgSentiment < -0.4) sentimentMods = { sad: 0.2, worried: 0.1, angry: 0.05 };
+  else if (avgSentiment > 0.5) sentimentMods = { happy: 0.15, excited: 0.1, coquettish: 0.05 };
+
+  const trigger = detectEmotionTrigger(userText);
+  if (trigger) st.lastDirectTrigger = { mood: trigger, at: Date.now() };
+  const previousMood = st.current || 'calm';
+  const candidateMood = trigger || sampleNextEmotion(st, timeBias, sentimentMods, null);
+  if (candidateMood !== previousMood) {
+    const protectedByMinimum = st.turnsInMood < minimumTurns;
+    const switchChance = trigger
+      ? 1
+      : (protectedByMinimum ? 0 : 1 - inertia);
+    if (Math.random() < switchChance) {
+      st.previousMood = previousMood;
+      st.current = candidateMood;
+      st.turnsInMood = 0;
+      st.lastMoodChangeAt = Date.now();
+    } else {
+      st.current = previousMood;
+      st.turnsInMood++;
+    }
+  } else {
+    st.turnsInMood++;
   }
-  if (/晚安|早点睡|去睡了|拜拜/.test(t)) {
-    e.calm = clamp(e.calm + 10, 0, 100);
+
+  // 强度
+  const targetIntensity = clamp(0.5 + avgSentiment * 0.3 + st.warmth * 0.2 + (trigger ? 0.2 : 0), 0.15, 1);
+  st.intensity = clamp(st.intensity + (targetIntensity - st.intensity) * smoothing, 0.1, 1);
+  st.lastUpdate = Date.now();
+  saveEmotion(slug, st);
+  return st;
+}
+
+// 环境扰动（天气/周末/时段）
+function applyEnvPerturbation(slug) {
+  if (emotionEngine) return emotionEngine.applyEnvironment(slug);
+  const st = getEmotionState(slug);
+  const policy = readCharacterMeta(slug).emotion_policy || {};
+  const shiftChance = clamp(Number(policy.environment_shift_chance ?? 0.2), 0, 1);
+  const now = new Date(); const hour = now.getHours();
+  if (weatherCache) {
+    const d = (weatherCache.weatherDesc || '').toLowerCase();
+    if (d.includes('晴') || d.includes('sunny')) { if (Math.random() < shiftChance) st.current = 'happy'; }
+    if (d.includes('雨') || d.includes('rain')) { if (Math.random() < shiftChance) st.current = 'sad'; }
   }
-  // 归一化
-  const total = e.happy + e.angry + e.sad + e.calm;
-  if (total > 0) {
-    e.happy = Math.round(e.happy / total * 100);
-    e.angry = Math.round(e.angry / total * 100);
-    e.sad = Math.round(e.sad / total * 100);
-    e.calm = 100 - e.happy - e.angry - e.sad;
-  }
-  e.lastUpdate = Date.now();
-  saveEmotion(slug, e);
+  if (now.getDay() === 0 || now.getDay() === 6) { if (Math.random() < shiftChance * 0.75) st.current = 'relaxed'; }
+  if (hour >= 23 || hour < 5) { if (Math.random() < shiftChance) st.current = 'calm'; }
+  st.lastUpdate = Date.now();
+  saveEmotion(slug, st);
+}
+
+function getDominantMood(slug) {
+  if (emotionEngine) return emotionEngine.getDominantMood(slug);
+  return getEmotionState(slug).current || 'calm';
+}
+// 兼容旧 4 状态 API
+function getEmotion(slug) {
+  if (emotionEngine) return emotionEngine.getLegacy(slug);
+  const st = getEmotionState(slug);
+  return { current: st.current, intensity: st.intensity, warmth: st.warmth, happy: 50, angry: 5, sad: 10, calm: 20, lastUpdate: st.lastUpdate };
 }
 
 // 随机扰动（每30分钟触发的微调）
 function applyRandomPerturbation(slug) {
-  const e = getEmotion(slug);
-  const now = Date.now();
-  if (now - e.lastUpdate < 25 * 60 * 1000) return; // 距离上次不足25分钟，跳过
-  const delta = Math.round((Math.random() - 0.5) * 10);
-  e.happy = clamp(e.happy + delta, 0, 100);
-  e.sad = clamp(e.sad - delta / 2, 0, 100);
-  const total = e.happy + e.angry + e.sad + e.calm;
-  e.happy = Math.round(e.happy / total * 100);
-  e.angry = Math.round(e.angry / total * 100);
-  e.sad = Math.round(e.sad / total * 100);
-  e.calm = 100 - e.happy - e.angry - e.sad;
-  e.lastUpdate = now;
-  saveEmotion(slug, e);
-}
-
-function getDominantMood(slug) {
-  const e = getEmotion(slug);
-  if (e.angry > 30) return 'angry';
-  if (e.sad > 35) return 'sad';
-  if (e.happy > 50) return 'happy';
-  return 'neutral';
+  if (emotionEngine) return emotionEngine.applyRandom(slug);
+  const st = getEmotionState(slug);
+  if (Date.now() - st.lastUpdate < 25 * 60 * 1000) return;
+  const policy = readCharacterMeta(slug).emotion_policy || {};
+  const driftChance = clamp(Number(policy.random_drift_chance ?? 0.1), 0, 1);
+  if (Math.random() < driftChance) {
+    const adjacent = Object.keys(TRANSITION[st.current] || { calm: 1 });
+    const next = adjacent[Math.floor(Math.random() * adjacent.length)] || st.current;
+    if (next !== st.current) {
+      st.previousMood = st.current;
+      st.current = next;
+      st.turnsInMood = 0;
+      st.lastMoodChangeAt = Date.now();
+    }
+  }
+  st.lastUpdate = Date.now();
+  saveEmotion(slug, st);
 }
 
 // ========== 唤醒状态 ==========
@@ -291,6 +463,9 @@ function getLocation(slug) {
     const locFile = path.join(ECHOES_DIR_ROOT, slug, 'data', 'location.json');
     if (fs.existsSync(locFile)) return JSON.parse(fs.readFileSync(locFile, 'utf-8'));
   } catch (e) {}
+  if (readCharacterMeta(slug).strict_grounding === true) {
+    return { city: '', updated: null };
+  }
   return { city: '内江', updated: null };
 }
 function saveLocation(slug, city) {
@@ -335,11 +510,25 @@ function getAttentionState(slug) {
 
 // ========== 主动消息刹车 ==========
 const proactiveCounters = {}; // slug -> { unanswered, lastSent }
+function loadProactiveCounter(slug) {
+  if (proactiveCounters[slug]) return proactiveCounters[slug];
+  const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'proactive_state.json');
+  proactiveCounters[slug] = readJsonFileSafe(file, { unanswered: 0, lastSent: 0, lastAttemptAt: 0 }) || { unanswered: 0, lastSent: 0, lastAttemptAt: 0 };
+  return proactiveCounters[slug];
+}
+function saveProactiveCounter(slug) {
+  const dir = path.join(ECHOES_DIR_ROOT, slug, 'data');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  writeJsonFileSafe(path.join(dir, 'proactive_state.json'), loadProactiveCounter(slug));
+}
 function canSendProactive(slug) {
-  const c = proactiveCounters[slug] || { unanswered: 0, lastSent: 0 };
+  const c = loadProactiveCounter(slug);
+  const policy = readCharacterMeta(slug).event_policy || {};
+  const maxUnanswered = Number(policy.maximum_unanswered_proactive ?? 2);
+  const minimumIntervalMs = Number(policy.proactive_minimum_interval_hours || 0) * 60 * 60 * 1000;
   const now = Date.now();
-  // 超过2条没回 → 今天不再发
-  if (c.unanswered >= 2) return false;
+  if (c.unanswered >= maxUnanswered) return false;
+  if (minimumIntervalMs > 0 && c.lastSent && now - c.lastSent < minimumIntervalMs) return false;
   // 上一条没回 → 至少等4小时
   if (c.unanswered >= 1 && now - c.lastSent < 4 * 60 * 60 * 1000) return false;
   // 深夜不主动发
@@ -348,12 +537,15 @@ function canSendProactive(slug) {
   return true;
 }
 function onProactiveSent(slug) {
-  if (!proactiveCounters[slug]) proactiveCounters[slug] = { unanswered: 0, lastSent: 0 };
-  proactiveCounters[slug].unanswered++;
-  proactiveCounters[slug].lastSent = Date.now();
+  const counter = loadProactiveCounter(slug);
+  counter.unanswered++;
+  counter.lastSent = Date.now();
+  saveProactiveCounter(slug);
 }
 function onUserReplied(slug) {
-  if (proactiveCounters[slug]) proactiveCounters[slug].unanswered = 0;
+  const counter = loadProactiveCounter(slug);
+  counter.unanswered = 0;
+  saveProactiveCounter(slug);
 }
 
 // ========== 微观事件扰动系统 ==========
@@ -1070,7 +1262,119 @@ function saveMicroEvents(slug, events) {
   }, null, 2), 'utf-8');
 }
 
+function buildGroundedEventCandidates(slug) {
+  const persona = readCharacterText(slug, 'persona.md');
+  const memories = readCharacterText(slug, 'memories.md');
+  const recentMessages = loadCharacterMessages(slug).slice(-80).map(item => item.content || '').join('\n');
+  const source = `${persona}\n${memories}\n${recentMessages}`;
+  const candidates = [];
+  const add = (id, text, mood, tag) => candidates.push({ id, text, mood, tag });
+
+  if (/舞蹈|跳舞|排舞/.test(source)) {
+    add('dance-practice', '排舞时有个动作卡了几遍，顺下来以后松了口气。', 'excited', '舞蹈');
+    add('dance-clip', '整理舞蹈素材时发现一段节奏卡得不错，先留着准备剪。', 'happy', '舞蹈');
+    add('dance-rest', '练完一小段舞，腿有点酸，就停下来歇了一会儿。', 'relaxed', '舞蹈');
+  }
+  if (/小红书|B站|博主|视频|内容创作/.test(source)) {
+    add('creator-edit', '剪视频时在两个片段之间犹豫了一会儿，最后先都留着。', 'confused', '内容创作');
+    add('creator-comment', '看到一条认真聊内容的留言，觉得对方是真的看进去了。', 'happy', '内容创作');
+  }
+  if (/法学|华东政法|浙江大学|浙大/.test(source)) {
+    add('law-reading', '看法学材料时碰到一个有意思的争点，顺手多查了一会儿。', 'calm', '学业');
+    add('law-notes', '整理法学笔记时发现一处前后逻辑没接上，又重新顺了一遍。', 'confused', '学业');
+  }
+  if (/好吃|美食|吃/.test(source)) {
+    add('food-save', '刷到一家看起来很好吃的店，先收藏了，等有空再去。', 'excited', '美食');
+    add('food-menu', '路过吃的时被香味勾住，临时多看了两眼菜单。', 'happy', '美食');
+  }
+  if (/照顾|共情|付出型|男朋友/.test(source)) {
+    add('care-detail', '看到一条讲伴侣照顾细节的内容，觉得主动关心确实很重要。', 'calm', '关系');
+    if (/最近.{0,8}(忙|累)|加班|没吃饭|没休息|熬夜/.test(recentMessages)) {
+      add('care-checkin', '想起你前面说最近有点忙，顺手记着下次问你有没有好好吃饭。', 'worried', '关系');
+    }
+  }
+  return candidates;
+}
+
+function applyGroundedEventEmotion(slug, event) {
+  if (!event?.mood || !EMOTIONS.includes(event.mood)) return;
+  const st = getEmotionState(slug);
+  if (st.lastDirectTrigger && Date.now() - Number(st.lastDirectTrigger.at || 0) < 2 * 60 * 1000) return;
+  if (!st.current || st.current === 'calm' || st.current === 'relaxed') {
+    st.previousMood = st.current || 'calm';
+    st.current = event.mood;
+    st.turnsInMood = 0;
+    st.intensity = clamp(Math.max(Number(st.intensity || 0.5), 0.56), 0.1, 1);
+    st.lastMoodChangeAt = Date.now();
+    st.lastEvent = { id: event.id, mood: event.mood, at: Date.now() };
+    st.lastUpdate = Date.now();
+    saveEmotion(slug, st);
+  }
+}
+
+function getGroundedLowFrequencyEvent(slug, policy) {
+  const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'event_state.json');
+  const state = readJsonFileSafe(file, {
+    lastEventAt: 0,
+    activeEvent: null,
+    recentEvents: [],
+  }) || { lastEventAt: 0, activeEvent: null, recentEvents: [] };
+  const now = Date.now();
+  const activeWindowMs = Number(policy.active_window_hours || 12) * 60 * 60 * 1000;
+  const maxMentions = Math.max(1, Number(policy.maximum_mentions_per_event || 2));
+  const repeatChance = clamp(Number(policy.repeat_mention_chance ?? 0.25), 0, 1);
+
+  if (state.activeEvent) {
+    const age = now - Number(state.activeEvent.createdAt || 0);
+    if (age <= activeWindowMs) {
+      if (Number(state.activeEvent.mentionCount || 0) < maxMentions && Math.random() < repeatChance) {
+        state.activeEvent.mentionCount = Number(state.activeEvent.mentionCount || 0) + 1;
+        writeJsonFileSafe(file, state);
+        return `刚才发生过一件与现有聊天线索相关的小事：${state.activeEvent.text} 当前情绪仍受它轻微影响，不必每次主动提起。`;
+      }
+      return '';
+    }
+    state.activeEvent = null;
+  }
+
+  const cooldownMs = Number(policy.minimum_cooldown_hours || 48) * 60 * 60 * 1000;
+  if (state.lastEventAt && now - Number(state.lastEventAt) < cooldownMs) {
+    writeJsonFileSafe(file, state);
+    return '';
+  }
+  const recent = (state.recentEvents || []).filter(item => now - Number(item.at || 0) < 7 * 24 * 60 * 60 * 1000);
+  const weeklyLimit = Math.max(1, Number(policy.maximum_events_per_7_days || 3));
+  if (recent.length >= weeklyLimit) {
+    state.recentEvents = recent;
+    writeJsonFileSafe(file, state);
+    return '';
+  }
+  const triggerChance = clamp(Number(policy.trigger_chance_per_eligible_turn ?? 0.18), 0, 1);
+  if (Math.random() >= triggerChance) {
+    writeJsonFileSafe(file, state);
+    return '';
+  }
+
+  const candidates = buildGroundedEventCandidates(slug);
+  const recentlyUsed = new Set(recent.slice(-6).map(item => item.id));
+  const available = candidates.filter(item => !recentlyUsed.has(item.id));
+  const pool = available.length ? available : candidates;
+  if (!pool.length) return '';
+  const event = pool[Math.floor(Math.random() * pool.length)];
+  const activeEvent = { ...event, createdAt: now, mentionCount: 1 };
+  state.lastEventAt = now;
+  state.activeEvent = activeEvent;
+  state.recentEvents = [...recent, { id: event.id, tag: event.tag, mood: event.mood, text: event.text, at: now }].slice(-12);
+  writeJsonFileSafe(file, state);
+  applyGroundedEventEmotion(slug, event);
+  return `刚才发生过一件与现有聊天线索相关的小事：${event.text} 只在话题自然相关时提起，不要把它扩写成新的长期事实。`;
+}
+
 function getCurrentMicroEvent(slug) {
+  const policy = readCharacterMeta(slug).event_policy || {};
+  if (policy.mode === 'grounded_low_frequency') {
+    return getGroundedLowFrequencyEvent(slug, policy);
+  }
   const events = getDailyMicroEvents(slug);
   const hour = new Date().getHours();
   let slot = 'night';
@@ -1085,6 +1389,8 @@ function getCurrentMicroEvent(slug) {
 
 // ========== 每日时间线生成 ==========
 async function generateDailyTimeline(slug) {
+  const eventPolicy = readCharacterMeta(slug).event_policy || {};
+  if (eventPolicy.mode === 'grounded_low_frequency') return null;
   const persona = readCharacterText(slug, 'persona.md').slice(0, 2000);
   const location = getLocation(slug);
   const weather = weatherCache;
@@ -1156,6 +1462,8 @@ HH:MM | 事件描述
 }
 
 function getDailyTimeline(slug) {
+  const eventPolicy = readCharacterMeta(slug).event_policy || {};
+  if (eventPolicy.mode === 'grounded_low_frequency') return '';
   try {
     const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'daily_timeline.json');
     if (!fs.existsSync(file)) return '';
@@ -1298,14 +1606,30 @@ const PAUSED_FOLLOWUP_MAX = 90 * 60 * 1000;  // 最多90分钟内发
 
 // ========== 路径配置 ==========
 const BASE_DIR = __dirname;
-const ECHOES_DIR = path.join(__dirname, '..', '.claude/skills/echo', 'echoes');
+// 角色数据目录（支持开发 + 打包两种路径）
+const ECHOES_DIR_ROOT = (() => {
+  if (process.env.ECHOES_DIR_ROOT && fs.existsSync(process.env.ECHOES_DIR_ROOT)) {
+    return process.env.ECHOES_DIR_ROOT;
+  }
+  const devPath = path.join(__dirname, '..', '.claude', 'skills', 'echo', 'echoes');
+  const prodPath = path.join(process.resourcesPath || '', 'echoes');
+  if (fs.existsSync(prodPath)) return prodPath;
+  return devPath;
+})();
+const ECHOES_DIR = ECHOES_DIR_ROOT;
 const DATA_DIR = path.join(BASE_DIR, 'data');
+const characterMemoryRepository = createCharacterMemoryRepository({ rootDir: ECHOES_DIR_ROOT });
+emotionEngine = createEmotionEngine({
+  getRootDir: () => ECHOES_DIR_ROOT,
+  readMeta: slug => readCharacterMeta(slug),
+  getWeather: () => weatherCache,
+});
 
 const FILES = {
   html: path.join(BASE_DIR, 'chat-app.html'),
-  avatarUser: path.join(__dirname, '..', '.claude/skills/echo', 'echoes', 'example_xiaomei', 'avatar.jpg'),
-  avatarXiaoyu: path.join(__dirname, '..', '.claude/skills/echo', 'echoes', 'example_xiaomei', 'avatar.jpg'),
-  avatarAnime: path.join(__dirname, '..', '.claude/skills/echo', 'echoes', 'example_xiaomei', 'avatar.jpg'),
+  avatarUser: path.join(ECHOES_DIR_ROOT, 'xiaoyu', '小晨头像.jpg'),
+  avatarXiaoyu: path.join(ECHOES_DIR_ROOT, 'xiaoyu', '小鱼头像.jpg'),
+  avatarAnime: path.join(ECHOES_DIR_ROOT, 'xiaoyu', '小鱼的动漫形象.jpg'),
   persona: path.join(ECHOES_DIR, 'persona.md'),
   memories: path.join(ECHOES_DIR, 'memories.md'),
   userAvatar: path.join(DATA_DIR, 'user-avatar.jpg'),
@@ -1344,8 +1668,1076 @@ function saveMessages(messages) {
 }
 
 // ========== 多角色支持 ==========
-const ECHOES_DIR_ROOT = path.join(__dirname, '..', '.claude/skills/echo', 'echoes');
-const PYTHON_TTS = 'python';  // 使用系统 Python，确保已安装 qwen_tts 和 edge_tts
+const DEFAULT_PROJECT_PYTHON = path.join(__dirname, '..', '.venv311', 'Scripts', 'python.exe');
+const PYTHON_TTS = process.env.ECHO_PYTHON
+  || (fs.existsSync(DEFAULT_PROJECT_PYTHON) ? DEFAULT_PROJECT_PYTHON : 'python');
+const PYTHON_ENV = { ...process.env, PYTHONIOENCODING: 'utf-8' };
+const CLONE_TTS_PROVIDER = String(process.env.CLONE_TTS_PROVIDER || 'cosyvoice').trim().toLowerCase();
+const VOICE_PROVIDER_RUNTIME_MODE = String(process.env.ECHO_VOICE_PROVIDER_RUNTIME || 'managed').trim().toLowerCase();
+const COSYVOICE_ROOT = process.env.COSYVOICE_ROOT
+  || path.resolve(__dirname, '..', '..', 'CosyVoice');
+const COSYVOICE_MODEL_DIR = process.env.COSYVOICE_MODEL_DIR
+  || path.join(COSYVOICE_ROOT, 'pretrained_models', 'Fun-CosyVoice3-0.5B');
+
+function getAudioFileExtension(mimeType) {
+  const mt = String(mimeType || '').toLowerCase();
+  if (mt.includes('webm')) return 'webm';
+  if (mt.includes('ogg')) return 'ogg';
+  if (mt.includes('mp4') || mt.includes('m4a')) return 'm4a';
+  if (mt.includes('mpeg') || mt.includes('mp3')) return 'mp3';
+  if (mt.includes('wav')) return 'wav';
+  return 'webm';
+}
+
+function getAudioContentType(filename) {
+  const ext = path.extname(filename || '').toLowerCase();
+  if (ext === '.webm') return 'audio/webm';
+  if (ext === '.ogg') return 'audio/ogg';
+  if (ext === '.m4a' || ext === '.mp4') return 'audio/mp4';
+  if (ext === '.mp3') return 'audio/mpeg';
+  return 'audio/wav';
+}
+
+function writeJsonFileSafe(filePath, data) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  } catch (e) {}
+}
+
+function readJsonFileSafe(filePath, fallback = null) {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function classifyVoiceInput(item) {
+  const reasons = [];
+  const meta = item.clientMeta || {};
+  const noSpeechProb = Number(item.noSpeechProb || 0);
+  const avgLogprob = Number(item.avgLogprob || 0);
+  const peakRms = Number(meta.peakRms || 0);
+  const startThreshold = Number(meta.startThreshold || 0);
+  const speechMs = Number(meta.speechMs || 0);
+  const bytes = Number(item.bytes || 0);
+  if (!item.accepted) {
+    if (item.rejectReason === 'invalid_transcript') reasons.push('ASR hallucination or non-user transcript');
+    if (item.rejectReason === 'likely_silent') reasons.push('input likely silent');
+    if (item.rejectReason === 'low_confidence') reasons.push('ASR low confidence');
+    if (item.rejectReason === 'asr_error') reasons.push('ASR worker error');
+  }
+  if (meta.source === 'call-app') {
+    if (speechMs > 0 && speechMs < 550) reasons.push('speech window too short; VAD may cut early');
+    if (startThreshold > 0 && peakRms > 0 && peakRms < startThreshold * 1.35) reasons.push('voice peak close to VAD threshold; mic volume/noise gate issue');
+    if (meta.selectedChunks !== undefined && Number(meta.selectedChunks) <= 2) reasons.push('too few audio chunks selected');
+    if (Number(meta.preRollMs || 0) < 500) reasons.push('pre-roll too short');
+  } else if (meta.source === 'regression') {
+    reasons.push('regression fixture; not a live microphone sample');
+  } else {
+    reasons.push('no call-app clientMeta; cannot judge VAD path');
+  }
+  if (bytes > 0 && bytes < 5000) reasons.push('audio file too small');
+  if (noSpeechProb > 0.8) reasons.push('Whisper no-speech probability high');
+  if (avgLogprob && avgLogprob < -1.2) reasons.push('Whisper confidence weak');
+  if (!reasons.length) reasons.push('looks acceptable');
+  return reasons;
+}
+
+function listVoiceInputItems(slug, limit = 10) {
+  const dir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_inputs');
+  const safeLimit = Math.max(1, Math.min(50, Number(limit || 10)));
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir)
+    .filter(name => /^u_\d+\.(wav|webm|ogg|m4a|mp3)$/i.test(name))
+    .map(name => {
+      const fpath = path.join(dir, name);
+      const stat = fs.statSync(fpath);
+      const meta = readJsonFileSafe(fpath + '.json', {});
+      return {
+        file: name,
+        url: `/api/characters/${slug}/voice-input/${name}`,
+        bytes: stat.size,
+        createdAt: stat.mtimeMs,
+        mimeType: getAudioContentType(name),
+        ...meta,
+      };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, safeLimit);
+}
+
+function decodeAudioBase64(audio) {
+  const raw = String(audio || '');
+  const match = raw.match(/^data:([^;]+);base64,(.*)$/s);
+  return {
+    mimeType: match ? match[1] : null,
+    buffer: Buffer.from(match ? match[2] : raw, 'base64'),
+  };
+}
+
+function extractTranscribedText(stdout) {
+  const lines = String(stdout || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const okLine = [...lines].reverse().find(line => line.startsWith('TRANSCRIBE_OK '));
+  return okLine ? okLine.replace(/^TRANSCRIBE_OK\s+/, '').trim() : '';
+}
+
+function isValidChineseTranscript(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (/[\u0400-\u04FF]/.test(value)) return false;
+  if (/字幕|志愿者|谢谢观看|请不吝点赞|subscribe|translation|transcript|caption/i.test(value)) return false;
+  if (/宝宝.*小鱼.*灵犀|小鱼.*灵犀|宝宝、小鱼、灵犀/.test(value) && value.length <= 12) return false;
+  const cjk = value.match(/[\u3400-\u9FFF]/g) || [];
+  const letters = value.match(/[A-Za-z]/g) || [];
+  const meaningful = cjk.length + letters.length;
+  if (meaningful < 2) return false;
+  if (cjk.length === 0 && value.length < 6) return false;
+  if (letters.length > cjk.length * 1.5 && cjk.length < 4) return false;
+  return true;
+}
+
+function normalizeChineseTranscript(text) {
+  return String(text || '')
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/[。！？!?，,、\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function compactVoiceReply(reply, fast) {
+  let value = String(reply || '').replace(/^\[?语音\]?\s*[:：]?\s*/g, '').trim();
+  if (!fast) return value;
+  const parts = value.split(/(?<=[。！？!?])/).map(x => x.trim()).filter(Boolean);
+  value = (parts.length ? parts.slice(0, 2).join('') : value).trim();
+  if (value.length > 32) value = value.slice(0, 30).replace(/[，,。！？!?、\s]+$/g, '') + '。';
+  return value || naturalVoiceFallback();
+}
+
+function compactFastSpokenText(text) {
+  let value = cleanTextForTTS(text)
+    .replace(/[，,、；;：:]/g, '，')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!value) return naturalVoiceFallback();
+  const parts = value.split(/(?<=[。！？!?])/).map(x => x.trim()).filter(Boolean);
+  value = parts[0] || value;
+  if (value.length > 24) value = value.slice(0, 22).replace(/[，,。！？!?、\s]+$/g, '') + '。';
+  return value;
+}
+
+function naturalVoiceFallback() {
+  const items = [
+    '听到啦。',
+    '我在，你接着说。',
+    '好呀，我听着呢。',
+    '嗯，我知道啦。',
+  ];
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+let asrWorker = null;
+let asrWorkerReady = false;
+let asrLineBuffer = '';
+let asrRequestId = 0;
+const asrPending = new Map();
+
+function stopAsrWorker() {
+  if (asrWorker) {
+    try { asrWorker.kill(); } catch (e) {}
+  }
+  asrWorker = null;
+  asrWorkerReady = false;
+  for (const item of asrPending.values()) {
+    clearTimeout(item.timer);
+    item.callback(new Error('asr worker stopped'));
+  }
+  asrPending.clear();
+}
+
+function startAsrWorker() {
+  if (asrWorker) return;
+  const { spawn } = require('child_process');
+  asrWorker = spawn(PYTHON_TTS, [resolveToolPath('tools/asr_worker.py')], {
+    windowsHide: true,
+    env: { ...PYTHON_ENV, ECHO_ASR_MODEL: process.env.ECHO_ASR_MODEL || 'small' },
+  });
+  asrLineBuffer = '';
+  asrWorker.stdout.on('data', (chunk) => {
+    asrLineBuffer += chunk.toString('utf-8');
+    const lines = asrLineBuffer.split(/\r?\n/);
+    asrLineBuffer = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let msg = null;
+      try { msg = JSON.parse(line); } catch (e) { continue; }
+      if (msg.type === 'ready') {
+        asrWorkerReady = true;
+        console.log(`[ASR] worker ready (${msg.model})`);
+        continue;
+      }
+      if (msg.type === 'fatal') {
+        console.warn('[ASR] worker fatal:', msg.error);
+        stopAsrWorker();
+        continue;
+      }
+      if (msg.type === 'result') {
+        const pending = asrPending.get(msg.id);
+        if (!pending) continue;
+        clearTimeout(pending.timer);
+        asrPending.delete(msg.id);
+        pending.callback(msg.ok ? null : new Error(msg.error || 'asr failed'), msg.text || '', msg);
+      }
+    }
+  });
+  asrWorker.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf-8').trim();
+    if (text) console.warn('[ASR]', text);
+  });
+  asrWorker.on('exit', () => {
+    asrWorker = null;
+    asrWorkerReady = false;
+    for (const item of asrPending.values()) {
+      clearTimeout(item.timer);
+      item.callback(new Error('asr worker exited'));
+    }
+    asrPending.clear();
+  });
+}
+
+function transcribeAudio(audioPath, fast, callback) {
+  if (fast) {
+    startAsrWorker();
+    if (asrWorker && asrWorker.stdin.writable) {
+      const id = `asr_${Date.now()}_${++asrRequestId}`;
+      const timer = setTimeout(() => {
+        asrPending.delete(id);
+        callback(new Error('asr timeout'));
+      }, 22000);
+      asrPending.set(id, { callback, timer });
+      asrWorker.stdin.write(JSON.stringify({ id, audioPath }) + '\n');
+      return;
+    }
+  }
+
+  const { execFile } = require('child_process');
+  execFile(PYTHON_TTS, [
+    resolveToolPath('tools/voice_clone.py'),
+    'transcribe', audioPath,
+  ], {
+    timeout: 120000,
+    env: { ...PYTHON_ENV, ECHO_ASR_MODEL: process.env.ECHO_ASR_MODEL || 'small' },
+  }, (err, stdout) => {
+    const text = extractTranscribedText(stdout);
+    callback(err || (String(stdout || '').includes('TRANSCRIBE_FAIL') || !text ? new Error('transcribe failed') : null), text, {});
+  });
+}
+
+setTimeout(() => {
+  try { startAsrWorker(); } catch (e) { console.warn('[ASR] worker warmup skipped:', e.message); }
+}, 1500);
+
+let ttsWorker = null;
+let ttsWorkerReady = false;
+let ttsLineBuffer = '';
+let ttsRequestId = 0;
+const ttsPending = new Map();
+
+function stopTtsWorker() {
+  if (ttsWorker) {
+    try { ttsWorker.kill(); } catch (e) {}
+  }
+  ttsWorker = null;
+  ttsWorkerReady = false;
+  for (const item of ttsPending.values()) {
+    clearTimeout(item.timer);
+    item.callback(new Error('tts worker stopped'));
+  }
+  ttsPending.clear();
+}
+
+function startTtsWorker() {
+  if (ttsWorker) return;
+  const { spawn } = require('child_process');
+  ttsWorker = spawn(PYTHON_TTS, [resolveToolPath('tools/tts_worker.py')], {
+    windowsHide: true,
+    env: PYTHON_ENV,
+  });
+  ttsLineBuffer = '';
+  ttsWorker.stdout.on('data', (chunk) => {
+    ttsLineBuffer += chunk.toString('utf-8');
+    const lines = ttsLineBuffer.split(/\r?\n/);
+    ttsLineBuffer = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let msg = null;
+      try { msg = JSON.parse(line); } catch (e) { continue; }
+      if (msg.type === 'ready') {
+        ttsWorkerReady = true;
+        console.log(`[TTS] worker ready (${msg.model})`);
+        continue;
+      }
+      if (msg.type === 'fatal') {
+        console.warn('[TTS] worker fatal:', msg.error);
+        stopTtsWorker();
+        continue;
+      }
+      if (msg.type === 'result') {
+        const pending = ttsPending.get(msg.id);
+        if (!pending) continue;
+        clearTimeout(pending.timer);
+        ttsPending.delete(msg.id);
+        pending.callback(msg.ok ? null : new Error(msg.error || 'tts failed'), msg.outputPath, msg);
+      }
+    }
+  });
+  ttsWorker.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf-8').trim();
+    if (text) console.warn('[TTS]', text);
+  });
+  ttsWorker.on('exit', () => {
+    ttsWorker = null;
+    ttsWorkerReady = false;
+    for (const item of ttsPending.values()) {
+      clearTimeout(item.timer);
+      item.callback(new Error('tts worker exited'));
+    }
+    ttsPending.clear();
+  });
+}
+
+function synthesizeCloneAudio(slug, text, outputPath, instruct, callback, timeoutMs = 70000) {
+  startTtsWorker();
+  if (ttsWorker && ttsWorker.stdin.writable) {
+    const id = `tts_${Date.now()}_${++ttsRequestId}`;
+    const timer = setTimeout(() => {
+      ttsPending.delete(id);
+      stopTtsWorker();
+      callback(new Error('tts timeout'));
+    }, timeoutMs);
+    ttsPending.set(id, { callback, timer });
+    const emotion = getEmotionState(slug) || {};
+    const mood = detectVoiceMood(text, slug) || emotion.current || 'gentle';
+    ttsWorker.stdin.write(JSON.stringify({
+      id,
+      slug,
+      text,
+      outputPath,
+      instruct,
+      mood,
+      intensity: Number(emotion.intensity ?? 0.5),
+      warmth: Number(emotion.warmth ?? 0.6),
+    }) + '\n');
+    return;
+  }
+  callback(new Error('tts worker unavailable'));
+}
+
+setTimeout(() => {
+  try {
+    if (CLONE_TTS_PROVIDER === 'cosyvoice') startCosyVoiceWorker();
+    else startTtsWorker();
+  } catch (e) {
+    console.warn('[TTS] worker warmup skipped:', e.message);
+  }
+}, 2500);
+
+// ========== CosyVoice 旁路 provider ==========
+let cosyVoiceWorker = null;
+let cosyVoiceWorkerReady = false;
+let cosyVoiceLineBuffer = '';
+let cosyVoiceRequestId = 0;
+const cosyVoicePending = new Map();
+
+function stopCosyVoiceWorker() {
+  if (cosyVoiceWorker) {
+    try { cosyVoiceWorker.kill(); } catch (e) {}
+  }
+  cosyVoiceWorker = null;
+  cosyVoiceWorkerReady = false;
+  for (const item of cosyVoicePending.values()) {
+    clearTimeout(item.timer);
+    item.callback(new Error('cosyvoice worker stopped'));
+  }
+  cosyVoicePending.clear();
+}
+
+function startCosyVoiceWorker() {
+  if (cosyVoiceWorker) return;
+  const workerPath = resolveToolPath('tools/cosyvoice_tts_worker.py');
+  if (!fs.existsSync(workerPath)) throw new Error('cosyvoice worker script missing');
+  const { spawn } = require('child_process');
+  cosyVoiceWorker = spawn(PYTHON_TTS, [workerPath], {
+    windowsHide: true,
+    env: { ...PYTHON_ENV, COSYVOICE_ROOT, COSYVOICE_MODEL_DIR },
+  });
+  cosyVoiceLineBuffer = '';
+  cosyVoiceWorker.stdout.on('data', (chunk) => {
+    cosyVoiceLineBuffer += chunk.toString('utf-8');
+    const lines = cosyVoiceLineBuffer.split(/\r?\n/);
+    cosyVoiceLineBuffer = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let msg = null;
+      try { msg = JSON.parse(line); } catch (e) { continue; }
+      if (msg.type === 'ready') {
+        cosyVoiceWorkerReady = true;
+        console.log(`[CosyVoice] worker ready (${msg.model})`);
+        continue;
+      }
+      if (msg.type === 'fatal') {
+        console.warn('[CosyVoice] worker fatal:', msg.error);
+        stopCosyVoiceWorker();
+        continue;
+      }
+      if (msg.type === 'result') {
+        const pending = cosyVoicePending.get(msg.id);
+        if (!pending) continue;
+        clearTimeout(pending.timer);
+        cosyVoicePending.delete(msg.id);
+        pending.callback(msg.ok ? null : new Error(msg.error || 'cosyvoice failed'), msg.outputPath, msg);
+      }
+    }
+  });
+  cosyVoiceWorker.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf-8').trim();
+    if (text) console.warn('[CosyVoice]', text);
+  });
+  cosyVoiceWorker.on('exit', () => {
+    cosyVoiceWorker = null;
+    cosyVoiceWorkerReady = false;
+    for (const item of cosyVoicePending.values()) {
+      clearTimeout(item.timer);
+      item.callback(new Error('cosyvoice worker exited'));
+    }
+    cosyVoicePending.clear();
+  });
+}
+
+function getCosyVoicePrompt(slug, mood, text) {
+  const voiceDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model');
+  const samplesDir = path.join(voiceDir, 'samples');
+  const metaPath = path.join(voiceDir, 'meta.json');
+  if (!fs.existsSync(metaPath)) return null;
+  let meta = {};
+  try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')); } catch (e) { return null; }
+  const units = String(text || '').replace(/\s/g, '').length;
+  const refs = meta.emotion_references || {};
+  const moodFallbacks = {
+    calm: ['calm', 'gentle'], relaxed: ['relaxed', 'calm', 'gentle'],
+    happy: ['happy', 'excited', 'gentle'], excited: ['excited', 'happy', 'gentle'],
+    playful: ['playful', 'coquettish', 'happy', 'gentle'],
+    coquettish: ['coquettish', 'shy', 'gentle'], shy: ['shy', 'coquettish', 'gentle'],
+    tender: ['tender', 'moved', 'gentle'], moved: ['moved', 'tender', 'gentle'],
+    worried: ['worried', 'sad', 'gentle'], sad: ['sad', 'worried', 'gentle'],
+    tired: ['tired', 'relaxed', 'calm', 'gentle'],
+    annoyed: ['annoyed', 'angry', 'calm', 'gentle'], angry: ['angry', 'annoyed', 'gentle'],
+    embarrassed: ['embarrassed', 'shy', 'coquettish', 'gentle'],
+    confused: ['confused', 'calm', 'gentle'], surprised: ['surprised', 'excited', 'happy', 'gentle'],
+    relieved: ['relieved', 'relaxed', 'gentle'], gentle: ['gentle', 'calm'],
+  };
+  const key = (moodFallbacks[mood] || [mood, 'gentle', 'calm']).find(name => refs[name]) || null;
+  let filename = null;
+  let refText = '';
+  if (slug === 'guabao' && units >= 22 && meta.long_form_reference) {
+    filename = meta.long_form_reference;
+    const score = (meta.scores || []).find(item => item.file === filename);
+    refText = score?.ref_text || meta.ref_text || '';
+  } else if (key) {
+    const item = refs[key];
+    filename = typeof item === 'string' ? item : item?.file;
+    refText = typeof item === 'object' ? item.ref_text || '' : '';
+  }
+  if (!filename) filename = meta.default_reference || meta.samples?.[0];
+  const promptAudio = path.join(samplesDir, filename || '');
+  if (!filename || !fs.existsSync(promptAudio)) return null;
+  return { promptAudio, promptText: refText || meta.ref_text || '' };
+}
+
+function synthesizeCosyVoiceAudio(slug, text, outputPath, instruct, callback, timeoutMs = 180000) {
+  const emotion = getEmotionState(slug) || {};
+  const mood = detectVoiceMood(text, slug) || emotion.current || 'gentle';
+  const prompt = getCosyVoicePrompt(slug, mood, text);
+  if (!prompt) return callback(new Error('cosyvoice reference audio missing'));
+  // Both engines are GPU-heavy. Release the warm Qwen worker for a CosyVoice
+  // request and let the normal fallback start it again when needed.
+  if (String(process.env.COSYVOICE_EXCLUSIVE || '1') !== '0') stopTtsWorker();
+  try { startCosyVoiceWorker(); } catch (error) { return callback(error); }
+  if (!cosyVoiceWorker || !cosyVoiceWorker.stdin.writable) return callback(new Error('cosyvoice worker unavailable'));
+  const id = `cosy_${Date.now()}_${++cosyVoiceRequestId}`;
+  const timer = setTimeout(() => {
+    cosyVoicePending.delete(id);
+    stopCosyVoiceWorker();
+    callback(new Error('cosyvoice timeout'));
+  }, timeoutMs);
+  cosyVoicePending.set(id, { callback, timer });
+  cosyVoiceWorker.stdin.write(JSON.stringify({
+    id,
+    slug,
+    text,
+    outputPath,
+    promptAudio: prompt.promptAudio,
+    promptText: prompt.promptText,
+    instruct,
+    mood,
+    intensity: Number(emotion.intensity ?? 0.5),
+    warmth: Number(emotion.warmth ?? 0.6),
+  }) + '\n');
+}
+
+const voiceProviderRuntime = createVoiceProviderRuntime({
+  timeoutMs: 180000,
+  providers: [
+    {
+      id: 'qwen',
+      send: input => new Promise((resolve, reject) => {
+        synthesizeCloneAudio(
+          input.slug,
+          input.text,
+          input.outputPath,
+          input.instruct,
+          (error, outputPath, metadata) => error
+            ? reject(error)
+            : resolve({
+                outputPath: outputPath || input.outputPath,
+                mimeType: 'audio/wav',
+                mood: metadata?.mood || input.mood,
+                prosody: metadata?.prosody,
+                breathGroups: metadata?.breathGroups,
+                breathCount: metadata?.breathCount || 0,
+              }),
+          input.timeoutMs || 70000,
+        );
+      }),
+    },
+    {
+      id: 'cosyvoice',
+      send: input => new Promise((resolve, reject) => {
+        synthesizeCosyVoiceAudio(
+          input.slug,
+          input.text,
+          input.outputPath,
+          input.instruct,
+          (error, outputPath, metadata) => error
+            ? reject(error)
+            : resolve({
+                outputPath: outputPath || input.outputPath,
+                mimeType: 'audio/wav',
+                mood: metadata?.mood || input.mood,
+                speed: metadata?.speed,
+                prosody: metadata?.prosody,
+                breathCount: metadata?.breathCount || 0,
+                reference: metadata?.reference,
+              }),
+          input.timeoutMs || 180000,
+        );
+      }),
+    },
+  ],
+});
+
+function getCloneProviderOrder(slug, preferredProvider, fast = false, text = '') {
+  const preferred = String(preferredProvider || CLONE_TTS_PROVIDER).toLowerCase();
+  if (!fast && slug === 'guabao' && preferred === 'cosyvoice') {
+    const spokenUnits = Array.from(String(text || '').replace(/[\s\p{P}\p{S}]+/gu, '')).length;
+    const preferExperimentalCosyLong = process.env.ECHO_COSYVOICE_PREFER_LONG === '1';
+    return spokenUnits > 12 && preferExperimentalCosyLong
+      ? ['cosyvoice', 'qwen']
+      : ['qwen', 'cosyvoice'];
+  }
+  return ['qwen'];
+}
+
+function preserveRejectedVoice({ validation, expectedText, audioPath, slug, providerId }) {
+  try {
+    const rejectedDir = path.join(__dirname, '..', '.codex_tmp', 'voice-quality-rejected');
+    fs.mkdirSync(rejectedDir, { recursive: true });
+    const baseName = `${Date.now()}-${String(slug || 'unknown').replace(/[^\w-]/g, '')}-${providerId}`;
+    const rejectedAudio = path.join(rejectedDir, `${baseName}.wav`);
+    fs.copyFileSync(audioPath, rejectedAudio);
+    fs.writeFileSync(
+      path.join(rejectedDir, `${baseName}.json`),
+      JSON.stringify({ ...validation, expectedText, rejectedAudio }, null, 2),
+      'utf-8',
+    );
+  } catch (artifactError) {
+    console.warn('[voice-quality] failed to preserve rejected sample:', artifactError.message);
+  }
+}
+
+function validateSynthesizedVoice({ providerId, result, expectedText, slug }) {
+  return new Promise(resolve => {
+    const audioPath = result?.outputPath;
+    if (!audioPath || !fs.existsSync(audioPath)) {
+      resolve({ accepted: false, similarity: 0, transcript: '', reason: 'missing_audio' });
+      return;
+    }
+    let wavInfo;
+    try {
+      wavInfo = readWavInfo(audioPath);
+    } catch (error) {
+      const validation = {
+        accepted: false,
+        similarity: 0,
+        transcript: '',
+        reason: 'invalid_audio',
+        providerId,
+        error: error.message,
+      };
+      preserveRejectedVoice({ validation, expectedText, audioPath, slug, providerId });
+      resolve(validation);
+      return;
+    }
+    const duration = evaluateVoiceDuration({
+      text: expectedText,
+      durationSeconds: wavInfo.durationSeconds,
+      targetSyllablesPerSecond: result?.prosody?.target_syllables_per_second,
+    });
+    if (!duration.accepted) {
+      const validation = {
+        accepted: false,
+        similarity: 0,
+        transcript: '',
+        reason: duration.reason,
+        providerId,
+        duration,
+        wavInfo,
+      };
+      console.log(
+        `[voice-quality] ${slug || 'unknown'}/${providerId} accepted=false`
+        + ` reason=${duration.reason} duration=${duration.durationSeconds}s`
+        + ` expected=${duration.minimumSeconds}-${duration.maximumSeconds}s`,
+      );
+      preserveRejectedVoice({ validation, expectedText, audioPath, slug, providerId });
+      resolve(validation);
+      return;
+    }
+    transcribeAudio(audioPath, true, (error, transcript, asrMeta = {}) => {
+      if (error) {
+        const validation = {
+          accepted: false,
+          similarity: 0,
+          transcript: String(transcript || ''),
+          reason: 'asr_validation_failed',
+          providerId,
+          duration,
+          wavInfo,
+        };
+        preserveRejectedVoice({ validation, expectedText, audioPath, slug, providerId });
+        resolve(validation);
+        return;
+      }
+      const consistency = evaluateVoiceTextConsistency(expectedText, transcript);
+      const validation = {
+        ...consistency,
+        providerId,
+        rawTranscript: String(transcript || '').trim(),
+        noSpeechProb: Number(asrMeta.noSpeechProb || 0),
+        avgLogprob: Number(asrMeta.avgLogprob || 0),
+        duration,
+        wavInfo,
+      };
+      console.log(
+        `[voice-quality] ${slug || 'unknown'}/${providerId} accepted=${validation.accepted}`
+        + ` similarity=${validation.similarity} expected="${String(expectedText || '').slice(0, 40)}"`
+        + ` transcript="${validation.rawTranscript.slice(0, 60)}"`,
+      );
+      if (!validation.accepted) {
+        preserveRejectedVoice({ validation, expectedText, audioPath, slug, providerId });
+      }
+      resolve(validation);
+    });
+  });
+}
+
+function synthesizeManagedCloneAudio({
+  slug,
+  text,
+  outputPath,
+  instruct,
+  preferredProvider,
+  fast = false,
+  timeoutMs,
+}, callback) {
+  if (VOICE_PROVIDER_RUNTIME_MODE === 'legacy') {
+    const useCosyVoice = !fast && slug === 'guabao' && String(preferredProvider).toLowerCase() === 'cosyvoice';
+    const synthesize = useCosyVoice ? synthesizeCosyVoiceAudio : synthesizeCloneAudio;
+    synthesize(slug, text, outputPath, instruct, error => {
+      if (error && useCosyVoice) {
+        synthesizeCloneAudio(slug, text, outputPath, instruct, qwenError => (
+          callback(qwenError, qwenError ? null : { providerId: 'qwen', outputPath, legacy: true })
+        ), timeoutMs || 70000);
+        return;
+      }
+      callback(error, error ? null : { providerId: useCosyVoice ? 'cosyvoice' : 'qwen', outputPath, legacy: true });
+    }, timeoutMs || (useCosyVoice ? 180000 : 70000));
+    return;
+  }
+  const emotion = getEmotionState(slug) || {};
+  voiceProviderRuntime.synthesize({
+    providerIds: getCloneProviderOrder(slug, preferredProvider, fast, text),
+    slug,
+    text,
+    outputPath,
+    instruct,
+    timeoutMs: timeoutMs || (fast ? 45000 : 180000),
+    mood: detectVoiceMood(text, slug) || emotion.current || 'gentle',
+    intensity: Number(emotion.intensity ?? 0.5),
+    warmth: Number(emotion.warmth ?? 0.6),
+    validateResult: ({ providerId, result }) => validateSynthesizedVoice({
+      providerId,
+      result,
+      expectedText: text,
+      slug,
+    }),
+  }).then(result => callback(null, result)).catch(callback);
+}
+
+let edgeTtsWorker = null;
+let edgeTtsWorkerReady = false;
+let edgeTtsLineBuffer = '';
+let edgeTtsRequestId = 0;
+const edgeTtsPending = new Map();
+
+function stopEdgeTtsWorker() {
+  if (edgeTtsWorker) {
+    try { edgeTtsWorker.kill(); } catch (e) {}
+  }
+  edgeTtsWorker = null;
+  edgeTtsWorkerReady = false;
+  for (const item of edgeTtsPending.values()) {
+    clearTimeout(item.timer);
+    item.callback(new Error('edge tts worker stopped'));
+  }
+  edgeTtsPending.clear();
+}
+
+function startEdgeTtsWorker() {
+  if (!EDGE_TTS_WORKER_ENABLED) return;
+  if (edgeTtsWorker) return;
+  const { spawn } = require('child_process');
+  edgeTtsWorker = spawn(PYTHON_TTS, [resolveToolPath('tools/edge_tts_worker.py')], {
+    windowsHide: true,
+    env: PYTHON_ENV,
+  });
+  edgeTtsLineBuffer = '';
+  edgeTtsWorker.stdout.on('data', (chunk) => {
+    edgeTtsLineBuffer += chunk.toString('utf-8');
+    const lines = edgeTtsLineBuffer.split(/\r?\n/);
+    edgeTtsLineBuffer = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let msg = null;
+      try { msg = JSON.parse(line); } catch (e) { console.warn('[EdgeTTS] bad worker line:', line); continue; }
+      if (msg.type === 'ready') {
+        edgeTtsWorkerReady = true;
+        console.log('[EdgeTTS] worker ready');
+        continue;
+      }
+      const item = edgeTtsPending.get(msg.id);
+      if (!item) continue;
+      clearTimeout(item.timer);
+      edgeTtsPending.delete(msg.id);
+      if (msg.ok) item.callback(null, msg.outputPath);
+      else item.callback(new Error(msg.error || 'edge tts worker failed'));
+    }
+  });
+  edgeTtsWorker.stderr.on('data', (chunk) => {
+    console.warn('[EdgeTTS]', chunk.toString('utf-8').trim());
+  });
+  edgeTtsWorker.on('exit', () => {
+    stopEdgeTtsWorker();
+  });
+}
+
+function synthesizeEdgeTTSFileViaWorker(input, callback, timeoutMs = 60000) {
+  if (!EDGE_TTS_WORKER_ENABLED) return false;
+  try { startEdgeTtsWorker(); } catch (e) {}
+  if (!edgeTtsWorker || !edgeTtsWorker.stdin.writable || !edgeTtsWorkerReady) return false;
+  const id = `edge_${Date.now()}_${++edgeTtsRequestId}`;
+  const timer = setTimeout(() => {
+    edgeTtsPending.delete(id);
+    stopEdgeTtsWorker();
+    callback(new Error('edge tts timeout'));
+  }, timeoutMs);
+  edgeTtsPending.set(id, { callback, timer });
+  edgeTtsWorker.stdin.write(JSON.stringify({ id, ...input }) + '\n');
+  return true;
+}
+
+setTimeout(() => {
+  if (!EDGE_TTS_WORKER_ENABLED) return;
+  try { startEdgeTtsWorker(); } catch (e) { console.warn('[EdgeTTS] worker warmup skipped:', e.message); }
+}, 1800);
+
+const VOICE_CACHE_PHRASES = [
+  { id: 'listen_1', text: '嗯嗯，我在听呢', mood: 'gentle', file: 'listen_1.wav' },
+  { id: 'listen_2', text: '宝宝你说，我听着呢', mood: 'coquettish', file: 'listen_2.wav' },
+  { id: 'think_1', text: '等一下，我想想', mood: 'gentle', file: 'think_1.wav' },
+  { id: 'think_2', text: '啊？怎么啦宝宝', mood: 'worried', file: 'think_2.wav' },
+  { id: 'comfort_1', text: '嗯嗯，我懂你的意思啦', mood: 'moved', file: 'comfort_1.wav' },
+  { id: 'angry_1', text: '哼，你又这样', mood: 'angry', file: 'angry_1.wav' },
+  { id: 'sweet_1', text: '好嘛好嘛，我知道啦', mood: 'coquettish', file: 'sweet_1.wav' },
+  { id: 'miss_1', text: '我在呢宝宝，慢慢说', mood: 'gentle', file: 'miss_1.wav' },
+];
+
+const GUABAO_VOICE_CACHE_PHRASES = [
+  { id: 'listen_1', text: '嗯，我听着呢', mood: 'gentle', file: 'listen_1.wav' },
+  { id: 'listen_2', text: '学弟你说', mood: 'gentle', file: 'listen_2.wav' },
+  { id: 'think_1', text: '等下，我想想', mood: 'gentle', file: 'think_1.wav' },
+  { id: 'think_2', text: '啊？怎么了', mood: 'worried', file: 'think_2.wav' },
+  { id: 'comfort_1', text: '嗯，我懂你的意思', mood: 'moved', file: 'comfort_1.wav' },
+  { id: 'angry_1', text: '哼，你又这样', mood: 'angry', file: 'angry_1.wav' },
+  { id: 'sweet_1', text: '好好好，知道了', mood: 'coquettish', file: 'sweet_1.wav' },
+  { id: 'miss_1', text: '我在，慢慢说', mood: 'gentle', file: 'miss_1.wav' },
+];
+
+const VOICE_CACHE_INSTRUCT = {
+  gentle: '用自然、温柔、像真人电话里轻声回应的少女语气说，短句，别像播音腔',
+  coquettish: '用亲近、撒娇、带一点笑意的少女语气说，语尾自然一点',
+  worried: '用轻轻担心、认真听对方说话的少女语气说，不要夸张',
+  moved: '用柔软、被触动、很认真回应的少女语气说，稍微慢一点',
+  angry: '用有点小生气但可爱的少女语气说，短促一点，不要凶狠',
+};
+
+function getVoiceCacheDir(slug) {
+  return path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_cache', 'call');
+}
+
+function getVoiceCachePhrases(slug) {
+  return slug === 'guabao' ? GUABAO_VOICE_CACHE_PHRASES : VOICE_CACHE_PHRASES;
+}
+
+function getVoiceCacheManifest(slug) {
+  const dir = getVoiceCacheDir(slug);
+  return getVoiceCachePhrases(slug).map(item => {
+    const fpath = path.join(dir, item.file);
+    return {
+      id: item.id,
+      text: item.text,
+      mood: item.mood,
+      file: item.file,
+      exists: fs.existsSync(fpath),
+      url: `/api/characters/${slug}/voice-cache/file/${item.file}`,
+    };
+  });
+}
+
+function getVoiceCacheItemById(slug, id) {
+  return getVoiceCachePhrases(slug).find(item => item.id === id) || null;
+}
+
+function pickOne(items) {
+  const pool = items.filter(Boolean);
+  return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+}
+
+function readVoiceCacheAudio(slug, item) {
+  if (!item) return null;
+  const fpath = path.join(getVoiceCacheDir(slug), item.file);
+  if (!fs.existsSync(fpath)) return null;
+  const data = fs.readFileSync(fpath);
+  return {
+    item,
+    file: item.file,
+    path: fpath,
+    data,
+    base64: data.toString('base64'),
+    mimeType: getAudioContentType(item.file),
+  };
+}
+
+function chooseVoiceCacheItem(slug, reply, mood) {
+  const t = String(reply || '');
+  if (/没听清|再说|听不清|什么/.test(t)) {
+    return pickOne([
+      getVoiceCacheItemById(slug, 'think_2'),
+      getVoiceCacheItemById(slug, 'listen_2'),
+      getVoiceCacheItemById(slug, 'miss_1'),
+    ]);
+  }
+  if (/谢谢|感动|懂你|心疼|抱抱/.test(t) || mood === 'moved') return getVoiceCacheItemById(slug, 'comfort_1');
+  if (/哼|生气|烦|不理/.test(t) || mood === 'angry') return getVoiceCacheItemById(slug, 'angry_1');
+  if (/想你|喜欢|宝宝|爱你|好嘛|嘿嘿|开心/.test(t) || mood === 'coquettish' || mood === 'happy') return getVoiceCacheItemById(slug, 'sweet_1');
+  if (mood === 'worried' || mood === 'sad') return pickOne([getVoiceCacheItemById(slug, 'think_2'), getVoiceCacheItemById(slug, 'comfort_1')]);
+  return pickOne([getVoiceCacheItemById(slug, 'listen_2'), getVoiceCacheItemById(slug, 'miss_1'), getVoiceCacheItemById(slug, 'sweet_1')]);
+}
+
+function generateVoiceCache(slug, callback) {
+  const dir = getVoiceCacheDir(slug);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const generated = [];
+  const skipped = [];
+  const failed = [];
+  const phrases = getVoiceCachePhrases(slug);
+  const queue = phrases.slice();
+
+  function next() {
+    const item = queue.shift();
+    if (!item) {
+      callback(null, { generated, skipped, failed, total: phrases.length });
+      return;
+    }
+    const outPath = path.join(dir, item.file);
+    if (fs.existsSync(outPath)) {
+      skipped.push(item.id);
+      next();
+      return;
+    }
+    const instruct = VOICE_CACHE_INSTRUCT[item.mood] || VOICE_CACHE_INSTRUCT.gentle;
+    synthesizeCloneAudio(slug, item.text, outPath, instruct, (err) => {
+      if (err || !fs.existsSync(outPath)) {
+        failed.push({ id: item.id, error: err?.message || 'missing output' });
+      } else {
+        generated.push(item.id);
+      }
+      next();
+    }, 90000);
+  }
+
+  next();
+}
+
+const voicePlanner = createVoicePlanner({
+  readMeta: slug => readCharacterMeta(slug),
+  getMood: slug => getDominantMood(slug),
+  normalizePunctuation: text => normalizeNaturalChatPunctuation(text),
+  compactFastText: text => compactFastSpokenText(text),
+});
+
+function detectVoiceMood(text, slug) {
+  return voicePlanner.detectMood(text, slug);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  const t = String(text || '');
+  if (/感动|谢谢|心软|抱抱|记住|珍惜/.test(t)) return 'moved';
+  if (/委屈|难过|伤心|哭|心疼|不开心|不要丢下/.test(t)) return 'sad';
+  if (/害羞|脸红|讨厌啦|别看|不好意思/.test(t)) return 'shy';
+  if (/生气|哼|烦|讨厌你|不理你/.test(t)) return 'angry';
+  if (/哈哈|嘿嘿|开心|好呀|喜欢|宝宝|想你|爱你/.test(t)) return 'coquettish';
+  if (slug) {
+    try {
+      const mood = getDominantMood(slug);
+      if (mood) return mood;
+    } catch (e) {}
+  }
+  return 'gentle';
+}
+
+function addNaturalPauses(text, mood, slug) {
+  return voicePlanner.addNaturalPauses(text, mood, slug);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  let next = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!next) return next;
+  const meta = readCharacterMeta(slug);
+  const subtle = meta.voice_profile?.pause_style === 'subtle';
+  next = next
+    .replace(/([。！？!?])(?=\S)/g, '$1 ')
+    .replace(/，/g, Math.random() < (subtle ? 0.22 : 0.45) ? '， ' : '，');
+  if (!subtle && /^(sad|worried|moved)$/.test(mood) && !/^(嗯|唔|那个|就是)/.test(next)) {
+    next = (mood === 'moved' ? '嗯……' : '唔……') + next;
+  } else if (!subtle && mood === 'shy' && Math.random() < 0.55 && !/^嗯/.test(next)) {
+    next = '嗯……' + next;
+  } else if (!subtle && !meta.strict_grounding && mood === 'coquettish' && Math.random() < 0.45 && !/^宝宝/.test(next)) {
+    next = '宝宝，' + next;
+  }
+  if (!subtle && /^(sad|worried|moved|shy)$/.test(mood)) {
+    next = next.replace(/。/g, Math.random() < 0.5 ? '…' : '。');
+  }
+  return normalizeNaturalChatPunctuation(next);
+}
+
+function buildVoicePerformance(text, slug) {
+  return voicePlanner.build(text, slug);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  const mood = detectVoiceMood(text, slug);
+  const meta = readCharacterMeta(slug);
+  const baseInstruct = meta.voice_profile?.base_instruct
+    || '保持参考音频中的自然声线，像真实聊天一样表达，避免播音腔';
+  const instructions = {
+    happy: '开心、轻快、带笑意，语速略快，句尾自然上扬',
+    excited: '兴奋、明亮、活泼，保留自然停顿',
+    coquettish: '亲近、柔和、带一点撒娇感，声音稍软',
+    shy: '害羞、轻声、略带停顿，亲近但不夸张',
+    moved: '感动、柔和、稍微慢一点，中间有轻微停顿',
+    sad: '低落、慢一点，停顿更多但不夸张',
+    worried: '担心、轻声、语速略慢，像认真关心对方',
+    angry: '生气、不耐烦，短句更明显，但不要表演化',
+    gentle: '自然、温和，像真人聊天',
+  };
+  return {
+    mood,
+    text: slug === 'guabao'
+      ? addNaturalPauses(text, mood, slug).replace(/[。.]$/u, '').replace(/\s*\n+\s*/g, '，')
+      : addNaturalPauses(text, mood, slug),
+    instruct: `${baseInstruct}；${instructions[mood] || instructions.gentle}`,
+  };
+}
+
+function buildFastVoicePerformance(text, slug) {
+  return voicePlanner.buildFast(text, slug);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  const mood = detectVoiceMood(text, slug);
+  let spoken = compactFastSpokenText(text);
+  if (slug === 'guabao') spoken = spoken.replace(/[。.]$/u, '').replace(/\s*\n+\s*/g, '，');
+  const meta = readCharacterMeta(slug);
+  return {
+    mood,
+    text: spoken,
+    instruct: meta.voice_profile?.fast_instruct
+      || '保持参考音频中的自然声线，短促自然地回应，避免播音腔',
+  };
+}
+
+function synthesizeEdgeTTSFile(text, outputPath, voice, callback, fast = false) {
+  const { execFile } = require('child_process');
+  const cleanText = cleanTextForTTS(text);
+  if (!cleanText) {
+    callback(new Error('empty tts text'));
+    return;
+  }
+  const voiceStyle = fast ? { rate: '+2%', pitch: '+10Hz' } : selectTTSStyle(text);
+  const voiceName = voice || 'zh-CN-XiaoxiaoNeural';
+
+  const usingWorker = synthesizeEdgeTTSFileViaWorker({
+    text: cleanText,
+    voice: voiceName,
+    rate: voiceStyle.rate,
+    pitch: voiceStyle.pitch,
+    outputPath,
+  }, (err) => {
+    if (err || !fs.existsSync(outputPath)) {
+      callback(err || new Error('edge-tts worker missing output'));
+      return;
+    }
+    callback(null, outputPath);
+  });
+  if (usingWorker) return;
+
+  const scriptFile = path.join(os.tmpdir(), 'tts_voice_' + Date.now() + '.py');
+  const pyCode = [
+    'import asyncio, edge_tts, sys',
+    'async def main():',
+    '  try:',
+    '    c = edge_tts.Communicate(sys.argv[1], sys.argv[2], rate=sys.argv[3], pitch=sys.argv[4])',
+    '    await c.save(sys.argv[5])',
+    '    print("TTS_OK")',
+    '  except Exception as e:',
+    '    print("TTS_ERR " + str(e))',
+    'asyncio.run(main())',
+  ].join('\n');
+  fs.writeFileSync(scriptFile, pyCode, 'utf-8');
+  execFile(PYTHON_TTS, [scriptFile, cleanText, voiceName, voiceStyle.rate, voiceStyle.pitch, outputPath],
+    { timeout: 60000, windowsHide: true, env: PYTHON_ENV }, (err, stdout) => {
+      try { fs.unlinkSync(scriptFile); } catch (e) {}
+      const out = String(stdout || '');
+      if (err || out.includes('TTS_ERR') || !fs.existsSync(outputPath)) {
+        callback(err || new Error(out.trim() || 'edge-tts failed'));
+        return;
+      }
+      callback(null, outputPath);
+    });
+}
 
 const characterState = {};
 function getCharState(slug) {
@@ -1357,9 +2749,36 @@ function getCharState(slug) {
       conversationState: 'active',
       conversationPausedAt: 0,
       lastUserMessageTime: 0,
+      deliveredMessageIds: new Set(),
     };
   }
   return characterState[slug];
+}
+
+function scheduleCharacterMemoryExtraction(slug, state) {
+  if (!state || state.userMessageCount % MEMORY_EXTRACT_INTERVAL !== 0 || state.isExtracting) return;
+  state.isExtracting = true;
+  memoryExtractor.processConversation(state.conversationBuffer, {
+    exesDir: path.join(ECHOES_DIR_ROOT, slug),
+    forceExtract: false,
+  }).then(result => {
+    state.isExtracting = false;
+    result?.has_new_info
+      ? console.log(`[记忆][${slug}] ✅ v${result.version}`)
+      : console.log(`[记忆][${slug}] ⏭️ 无需更新`);
+  }).catch(error => {
+    state.isExtracting = false;
+    console.error(`[记忆][${slug}] ❌`, error.message);
+  });
+}
+
+function deleteCharState(slug) {
+  delete characterState[slug];
+  // Also clean up emotion state
+  try {
+    const emotionFile = path.join(ECHOES_DIR_ROOT, slug, 'data', 'emotion.json');
+    if (fs.existsSync(emotionFile)) fs.unlinkSync(emotionFile);
+  } catch (e) {}
 }
 
 function listCharacters() {
@@ -1394,24 +2813,1034 @@ function getCharacterDir(slug) {
 }
 
 function loadCharacterMessages(slug) {
-  const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'chat_history.json');
+  return characterMemoryRepository.loadMessages(slug);
+}
+
+function saveCharacterMessages(slug, messages) {
+  characterMemoryRepository.saveMessages(slug, messages);
+}
+
+function readCharacterText(slug, filename) {
+  return characterMemoryRepository.readText(slug, filename);
+}
+
+function readCharacterMeta(slug) {
+  return characterMemoryRepository.readMeta(slug);
+}
+
+function loadImportedHistory(slug) {
+  return characterMemoryRepository.loadImportedHistory(slug);
+}
+
+function buildMemorySearchTokens(query) {
+  const stop = new Set([
+    '我们', '你们', '你我', '这个', '那个', '事情', '记得', '以前', '之间', '怎么', '什么', '还是', '了吗', '一下',
+    '可以', '觉得', '知道', '可是', '之前', '来着', '说我', '你之', '前说', '是你', '多少', '就是', '时候', '怎么说',
+  ]);
+  const tokens = new Set();
+  const parts = String(query || '').toLowerCase().match(/[a-z0-9]{2,}|[\u4e00-\u9fff]{2,}/g) || [];
+  for (const part of parts) {
+    if (!stop.has(part) && part.length <= 12) tokens.add(part);
+    if (/^[\u4e00-\u9fff]+$/.test(part)) {
+      for (let size = 2; size <= Math.min(4, part.length); size++) {
+        for (let i = 0; i <= part.length - size; i++) {
+          const token = part.slice(i, i + size);
+          if (!stop.has(token)) tokens.add(token);
+        }
+      }
+    }
+  }
+  return [...tokens].filter(token => token.length >= 2).slice(0, 40);
+}
+
+function buildMemoryConceptGroups(query) {
+  const text = String(query || '').toLowerCase();
+  const definitions = [
+    { triggers: ['生日', '寿星'], terms: ['生日', '小寿星', '生日快乐'] },
+    { triggers: ['工资', '薪资', '年薪', '赚钱', '收入', '300w', '三百万'], terms: ['工资', '薪资', '年薪', '赚钱', '300w', '300万', '三百万', '几百万'] },
+    { triggers: ['结婚', '婚'], terms: ['结婚', '催婚', '婚龄', '领证'] },
+    { triggers: ['称呼', '叫你', '外号', '昵称', '名字'], terms: ['学姐', '姐姐', '瓜包', '小瓜', '瓜瓜', '小面包', '小蛋糕', '可爱包', '早安包', '小小瓜', '贪吃包', '包包'] },
+    { triggers: ['寿喜烧', '寿喜锅'], terms: ['寿喜烧', '寿喜锅', '肥牛', '蛋液', '牛new'] },
+    { triggers: ['西瓜'], terms: ['西瓜', '全世界最好的瓜'] },
+    { triggers: ['论文'], terms: ['论文', '行政法', '期刊', '导师', 'ai改写'] },
+    { triggers: ['瓜包'], terms: ['瓜包', '炼化我'] },
+  ];
+  return definitions.filter(group => group.triggers.some(term => text.includes(term))).map(group => group.terms);
+}
+
+function getRelevantImportedHistory(slug, query, maxChars = 1800) {
+  const tokens = buildMemorySearchTokens(query);
+  const conceptGroups = buildMemoryConceptGroups(query);
+  if (!tokens.length && !conceptGroups.length) return '';
+  const messages = loadImportedHistory(slug);
+  if (!messages.length) return '';
+
+  const scored = [];
+  for (let index = 0; index < messages.length; index++) {
+    const content = String(messages[index]?.content || '').toLowerCase();
+    if (!content) continue;
+    const windowStart = Math.max(0, index - 3);
+    const windowEnd = Math.min(messages.length, index + 4);
+    const windowContent = messages.slice(windowStart, windowEnd).map(item => String(item?.content || '').toLowerCase()).join('\n');
+    let score = 0;
+    for (const token of tokens) {
+      if (content.includes(token)) score += token.length >= 4 ? 6 : token.length === 3 ? 3 : 1;
+      else if (windowContent.includes(token)) score += token.length >= 4 ? 2 : 0.5;
+    }
+    let matchedGroups = 0;
+    for (const group of conceptGroups) {
+      if (group.some(term => windowContent.includes(term))) matchedGroups++;
+    }
+    score += matchedGroups * 14;
+    if (conceptGroups.length > 1 && matchedGroups === conceptGroups.length) {
+      score += 50;
+    }
+    if (score > 0) scored.push({ index, score });
+  }
+  scored.sort((a, b) => b.score - a.score || b.index - a.index);
+
+  const selected = new Set();
+  for (const hit of scored.slice(0, 4)) {
+    for (let offset = -3; offset <= 3; offset++) {
+      const index = hit.index + offset;
+      if (index >= 0 && index < messages.length) selected.add(index);
+    }
+  }
+  const lines = [...selected].sort((a, b) => a - b).map(index => {
+    const item = messages[index];
+    const date = new Date(Number(item.timestamp || 0));
+    const day = Number.isNaN(date.getTime()) ? '日期未知' : date.toISOString().slice(0, 10);
+    const speaker = item.role === 'assistant' ? '瓜包' : '对方';
+    return `${day} ${speaker}：${String(item.content || '').slice(0, 120)}`;
+  });
+  let result = '';
+  for (const line of lines) {
+    if (result.length + line.length + 1 > maxChars) break;
+    result += `${line}\n`;
+  }
+  return result.trim();
+}
+
+function loadMemoryCards(slug) {
+  return characterMemoryRepository.loadMemoryCards(slug);
+}
+
+function memoryCardIntentMatches(card, text) {
+  if (card?.requires_intent !== true) return true;
+  if (card.id === 'user_names_for_guabao' || card.id === 'guabao_names_for_user') {
+    if (isLiveNicknameRequest(text) || !isNicknameHistoryQuery(text)) return false;
+  }
+  return (Array.isArray(card.intent_patterns) ? card.intent_patterns : []).some(pattern => {
+    try { return new RegExp(pattern, 'i').test(text); } catch (e) { return text.includes(String(pattern).toLowerCase()); }
+  });
+}
+
+function isLiveNicknameRequest(query) {
+  const text = String(query || '').toLowerCase().replace(/\s+/g, '');
+  return /(?:听你|想听你|让你|要你|可以|能不能|能否|以后|现在|这次).{0,5}(?:叫我|喊我)|^(?:叫我|喊我).+/.test(text)
+    && !isMemoryRecallQuery(text);
+}
+
+function isNicknameHistoryQuery(query) {
+  const text = String(query || '').toLowerCase().replace(/\s+/g, '');
+  return isMemoryRecallQuery(text)
+    || /(?:都|总共).{0,4}(?:叫我|叫你).{0,4}(?:什么|哪些|啥)|(?:哪些|什么).{0,4}(?:称呼|外号|昵称)/.test(text);
+}
+
+function isCurrentNicknameQuestion(query) {
+  const text = String(query || '').toLowerCase().replace(/\s+/g, '');
+  return /^(?:你)?(?:平时)?(?:怎么|咋|会)?(?:叫我|喊我)(?:什么|啥)?[？?。.]?$/.test(text)
+    && !isNicknameHistoryQuery(text);
+}
+
+function selectMemoryCards(slug, query, maxCards = 3) {
+  const cards = loadMemoryCards(slug);
+  if (!cards.length || !query) return [];
+  const text = String(query).toLowerCase().replace(/\s+/g, '');
+  const scored = cards.map(card => {
+    if (!memoryCardIntentMatches(card, text)) return { card, score: 0 };
+    let score = 0;
+    for (const alias of Array.isArray(card.aliases) ? card.aliases : []) {
+      const term = String(alias).toLowerCase().replace(/\s+/g, '');
+      if (term && text.includes(term)) score += 10 + Math.min(term.length, 8);
+    }
+    return { card, score };
+  }).filter(item => item.score > 0).sort((a, b) => b.score - a.score);
+
+  if (!scored.length && /记得|回忆|我们之间|以前|聊过|发生过/.test(text)) {
+    const genericIds = ['user_names_for_guabao', 'guabao_names_for_user', 'birthday_2026', 'care_and_support'];
+    return genericIds.map(id => cards.find(card => card.id === id)).filter(Boolean).slice(0, maxCards);
+  }
+  return scored.slice(0, maxCards).map(item => item.card);
+}
+
+function normalizeNaturalChatPunctuation(value) {
+  let ellipsisUsed = false;
+  let waveUsed = false;
+  return String(value || '')
+    .replace(/\.{3,}|…+/g, () => {
+      if (ellipsisUsed) return '，';
+      ellipsisUsed = true;
+      return '…';
+    })
+    .replace(/[～~]+/g, () => {
+      if (waveUsed) return '';
+      waveUsed = true;
+      return '～';
+    })
+    .replace(/([，。！？!?])\1+/g, '$1')
+    .replace(/，\s*，/g, '，')
+    .trim();
+}
+
+function enforceMemoryEvidenceReply(slug, query, reply) {
+  const text = String(query || '').toLowerCase().replace(/\s+/g, '');
+  const directCards = loadMemoryCards(slug).filter(card =>
+    memoryCardIntentMatches(card, text) &&
+    (Array.isArray(card.aliases) ? card.aliases : []).some(alias => text.includes(String(alias).toLowerCase().replace(/\s+/g, '')))
+  );
+  let next = String(reply || '');
+  let locked = false;
+  for (const card of directCards) {
+    if (!card.fallback_reply) continue;
+    locked = true;
+    const requiredGroups = Array.isArray(card.required_groups) ? card.required_groups : [];
+    const hasRequired = requiredGroups.every(group =>
+      Array.isArray(group) && group.some(term => next.toLowerCase().includes(String(term).toLowerCase()))
+    );
+    const rejected = (Array.isArray(card.reject_patterns) ? card.reject_patterns : [])
+      .some(pattern => next.includes(pattern));
+    if (card.force_variant_reply === true || !hasRequired || rejected) {
+      const options = Array.isArray(card.fallback_replies) && card.fallback_replies.length
+        ? card.fallback_replies
+        : [card.fallback_reply];
+      const state = loadStyleRuntime(slug);
+      const recent = state.recent_memory_fallbacks || {};
+      const previous = recent[card.id];
+      const available = options.filter(item => item !== previous);
+      const pool = available.length ? available : options;
+      next = pool[Math.floor(Math.random() * pool.length)];
+      state.recent_memory_fallbacks = { ...recent, [card.id]: next };
+      saveStyleRuntime(slug, state);
+    }
+  }
+  return { reply: normalizeNaturalChatPunctuation(next), locked, cardIds: directCards.map(card => card.id) };
+}
+
+function buildProgressiveMemoryContext(slug, query, options = {}) {
+  const digestFile = path.join(ECHOES_DIR_ROOT, slug, 'knowledge', 'chats', 'distilled', 'memory-digest.md');
+  const digestMaxChars = Number(options.digestMaxChars || 1200);
+  const rawMaxChars = Number(options.rawMaxChars || 900);
+  const maxCards = Number(options.maxCards || 3);
+  let digest = '';
+  try {
+    if (fs.existsSync(digestFile)) digest = fs.readFileSync(digestFile, 'utf-8').slice(0, digestMaxChars);
+  } catch (e) {}
+
+  const cards = selectMemoryCards(slug, query, maxCards);
+  const cardText = cards.map(card => {
+    const evidence = (Array.isArray(card.evidence) ? card.evidence : []).map(item => `- ${item}`).join('\n');
+    return `### ${card.title}\n结论：${card.summary}\n原话证据：\n${evidence}\n回答要求：${card.answer_guidance || '依据原话自然回答。'}`;
+  }).join('\n\n');
+  const raw = cards.length ? getRelevantImportedHistory(slug, query, rawMaxChars) : '';
+
+  return `【长期记忆摘要（常驻层）】\n${digest || '暂无长期记忆摘要。'}
+${cardText ? `\n【当前话题记忆卡（主题层）】\n${cardText}` : ''}
+${raw ? `\n【相关原始聊天（证据层）】\n${raw}` : ''}
+
+【记忆回答规则】
+- 用户问过去发生过什么时，至少给一个具体日期、称呼、事件或原话，不能只说“记得很多”。
+- 记忆卡已有证据时，不能回答“没说过”“记错了”。
+- 区分计划、玩笑、提议、承诺和已经发生的事；不要把说话方向颠倒。
+- 当前没有命中记忆卡时，保持不确定，不从相似食物、地点或关系话题拼出新回忆。`;
+}
+
+const languageFingerprintCache = new Map();
+const styleDialoguePairsCache = new Map();
+
+function loadLanguageFingerprint(slug) {
+  const files = {
+    fingerprint: path.join(ECHOES_DIR_ROOT, slug, 'knowledge', 'style', 'language-fingerprint.json'),
+    cards: path.join(ECHOES_DIR_ROOT, slug, 'knowledge', 'style', 'mood-style-cards.json'),
+  };
+  try {
+    if (!fs.existsSync(files.fingerprint) || !fs.existsSync(files.cards)) return null;
+    const mtimeMs = fs.statSync(files.fingerprint).mtimeMs + fs.statSync(files.cards).mtimeMs;
+    const cached = languageFingerprintCache.get(slug);
+    if (cached?.mtimeMs === mtimeMs) return cached.value;
+    const fingerprint = JSON.parse(fs.readFileSync(files.fingerprint, 'utf-8'));
+    const cardFile = JSON.parse(fs.readFileSync(files.cards, 'utf-8'));
+    const value = { fingerprint, cards: cardFile.cards || {} };
+    languageFingerprintCache.set(slug, { mtimeMs, value });
+    return value;
+  } catch (e) {
+    console.warn(`[语言指纹][${slug}] 读取失败:`, e.message);
+    return null;
+  }
+}
+
+function loadStyleRuntime(slug) {
+  const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'style-runtime.json');
+  try {
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch (e) {}
+  return { version: 1, recent_openers: [], recent_catchphrases: [], recent_nicknames: [], recent_lengths: [], recent_exact_replies: [], recent_response_modes: [], recent_memory_fallbacks: {}, updated_at: null };
+}
+
+function saveStyleRuntime(slug, state) {
+  const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'style-runtime.json');
+  try {
+    fs.writeFileSync(file, JSON.stringify(state, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn(`[语言指纹][${slug}] 运行状态保存失败:`, e.message);
+  }
+}
+
+function isMemoryRecallQuery(query) {
+  return /记得|回忆|以前|上次|之前|当时|我们之间|叫过|说过|答应过/.test(String(query || ''));
+}
+
+function detectStyleCardKey(query, mood) {
+  const text = String(query || '');
+  if (/论文|导师|工作|上班|教培|法学|博士|求职|简历/.test(text)) return 'study_or_work';
+  if (/吃|火锅|薯条|蛋糕|奶茶|牛油果|寿喜烧|好吃/.test(text)) return 'food';
+  if (mood === 'angry') return 'reject_or_angry';
+  if (mood === 'sad') return 'sad_or_stressed';
+  if (mood === 'worried') return 'care_or_worried';
+  if (mood === 'happy' || mood === 'excited' || mood === 'coquettish') return 'happy';
+  return 'calm';
+}
+
+function buildStyleDialoguePairs(slug) {
+  const cached = styleDialoguePairsCache.get(slug);
+  if (cached) return cached;
+  const messages = loadImportedHistory(slug);
+  const pairs = [];
+  for (let index = 0; index < messages.length - 1; index++) {
+    if (messages[index]?.role !== 'user' || messages[index + 1]?.role !== 'assistant') continue;
+    const userParts = [String(messages[index].content || '')];
+    for (let back = index - 1; back >= 0 && back >= index - 2 && messages[back]?.role === 'user'; back--) {
+      userParts.unshift(String(messages[back].content || ''));
+    }
+    const replies = [];
+    const firstReplyAt = Number(messages[index + 1]?.timestamp || 0);
+    for (let next = index + 1; next < messages.length && replies.length < 3; next++) {
+      const item = messages[next];
+      if (item?.role !== 'assistant') break;
+      if (firstReplyAt && Number(item.timestamp || 0) - firstReplyAt > 120000) break;
+      replies.push(String(item.content || ''));
+    }
+    const user = userParts.join(' / ').trim();
+    const assistant = replies.filter(Boolean).join(' / ').trim();
+    if (user && assistant && user.length <= 120 && assistant.length <= 120) pairs.push({ user, assistant });
+  }
+  styleDialoguePairsCache.set(slug, pairs);
+  return pairs;
+}
+
+function styleSimilarityTerms(value) {
+  const clean = String(value || '').toLowerCase().replace(/[^a-z0-9一-龥]/g, '');
+  const terms = new Set(buildMemorySearchTokens(clean).filter(term => term.length >= 2));
+  const chars = [...clean];
+  for (let index = 0; index < chars.length - 1; index++) terms.add(chars.slice(index, index + 2).join(''));
+  return terms;
+}
+
+function getRelevantStyleDialogueExamples(slug, query, limit = 2) {
+  if (!query || isMemoryRecallQuery(query)) return '';
+  if (/在干嘛|做什么|干什么|吃了吗|吃什么|去哪|在哪里|在哪儿|刚才|今天干了/.test(String(query))) return '';
+  const queryTerms = styleSimilarityTerms(query);
+  if (!queryTerms.size) return '';
+  const scored = buildStyleDialoguePairs(slug).filter(pair => {
+    if (/^(刚|正在|在|去|吃|今天|明天|昨天)|上班|下班|上课|论文/.test(pair.assistant)) return false;
+    return true;
+  }).map(pair => {
+    const candidateTerms = styleSimilarityTerms(pair.user);
+    let overlap = 0;
+    for (const term of queryTerms) if (candidateTerms.has(term)) overlap += term.length >= 3 ? 3 : 1;
+    if (pair.user.includes(query) || query.includes(pair.user)) overlap += 8;
+    return { pair, score: overlap };
+  }).filter(item => item.score >= 2).sort((a, b) => b.score - a.score);
+  const seen = new Set();
+  const selected = [];
+  for (const item of scored) {
+    const key = item.pair.assistant.replace(/\s/g, '').slice(0, 24);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    selected.push(item.pair);
+    if (selected.length >= limit) break;
+  }
+  if (!selected.length) return '';
+  const shapes = selected.map(item => {
+    const parts = item.assistant.split(/\s*\/\s*|\n{2,}/).filter(Boolean);
+    const chars = [...item.assistant.replace(/\s|\//g, '')].length;
+    return { chars, parts: parts.length };
+  });
+  const lengths = shapes.map(item => item.chars).sort((a, b) => a - b);
+  const median = lengths[Math.floor(lengths.length / 2)];
+  const multiCount = shapes.filter(item => item.parts > 1).length;
+  return `【相似场景节奏统计】检索到${selected.length}组真实对话；回复长度中位数${median}字，范围${lengths[0]}-${lengths[lengths.length - 1]}字，其中${multiCount}组采用短句连发。只参考长度和连发数量。历史原句、事实和具体反应均未提供，本轮必须依照当前语义重新回答。`;
+}
+
+function chooseResponseMode(slug, kind, modes) {
+  const state = loadStyleRuntime(slug);
+  const recent = state.recent_response_modes || [];
+  const recentForKind = recent.filter(item => item.kind === kind).slice(-2).map(item => item.mode);
+  const available = modes.filter(mode => !recentForKind.includes(mode));
+  const pool = available.length ? available : modes;
+  const mode = pool[Math.floor(Math.random() * pool.length)];
+  state.recent_response_modes = [...recent, { kind, mode }].slice(-12);
+  saveStyleRuntime(slug, state);
+  return mode;
+}
+
+function buildConversationRhythmDirective(slug, query, history, mood) {
+  const text = String(query || '').trim();
+  const recent = Array.isArray(history) ? history.slice(-4) : [];
+  const lastAssistant = [...recent].reverse().find(item => item?.role === 'assistant');
+  const lastAssistantText = String(lastAssistant?.content || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const emotionalVocalization = /^(?:呜+|呜呜|哭+|嘤+|qaq|t+t+)[！!。.]?$/i.test(text);
+  if (emotionalVocalization) {
+    return '【本轮反应】这是委屈或撒娇的情绪声。自然问一句或哄一句，只回1到8字。禁止说“共情”“情绪价值”“理解你的感受”等分析性措辞。';
+  }
+  if (isLiveNicknameRequest(text)) {
+    const hierarchyHint = /爸爸|爹|主人|老公/.test(text) ? '这是明显的特殊称呼要求，直接答应或拒绝，不装作没听懂，不问“什么意思”。' : '';
+    return `【本轮反应】对方在当下要求一个称呼。只针对这个称呼答应、拒绝或接梗，回1到8字。${hierarchyHint}禁止回顾历史称呼，禁止列清单，禁止解释“我平时怎么叫你”。`;
+  }
+  if (isCurrentNicknameQuestion(text)) {
+    return '【本轮反应】对方只问你现在怎么叫他。用一个最自然的称呼直接回答，1到6字；禁止罗列以前用过的其他称呼。';
+  }
+  const casualSupportOffer = /(?:我|学弟|弟弟).{0,4}(?:养你|照顾你|罩着你)|(?:可以|能不能).{0,5}(?:养你|照顾你)/.test(text);
+  const explicitRolePlay = /play|主人|宠物|小狗|狗狗|奴隶|主仆|调教/i.test(text);
+  if (casualSupportOffer && !explicitRolePlay) {
+    const mode = chooseResponseMode(slug, 'casual_support_offer', ['轻微傲娇', '半信半疑', '撒娇接话', '随口拒绝']);
+    return `【本轮反应】这是普通的亲密试探或照顾邀约，不属于角色扮演。当前反应方式：${mode}。只回2到10字，直接接话；禁止说“奇怪的play”“越界”“冒犯”。`;
+  }
+  if (/^(?:那咋了|然后呢|所以呢|什么意思|啥意思|什么劫|咋了)[？?。.]?$/.test(text) && lastAssistantText) {
+    return `【本轮反应】这是追问上一句。上一句是“${lastAssistantText}”。只围绕上一句直接解释或接话，2到12字；禁止换话题，禁止引用无关口头禅或旧对话。`;
+  }
+  const casualMarriage = /结婚|领证/.test(text) && !/(记得|以前|之前|当时|说过|工资|薪资|年薪|收入|300w|300万|三百万|要求)/i.test(text);
+  if (casualMarriage) {
+    const modes = mood === 'angry' ? ['直接拒绝', '冷淡回避'] : ['撒娇回避', '轻微傲娇', '直接回答', '随口拒绝'];
+    const mode = chooseResponseMode(slug, 'casual_marriage', modes);
+    return `【本轮反应】对方在随口试探结婚，当前反应方式：${mode}。只回1到10字，可以反问或只给态度；不解释关系、不复述300w、不列条件、不做正式承诺。`;
+  }
+  if (/^(嗯|哦|好|好吧|行|知道了|ok)[。.!！]?$/i.test(text)) {
+    return '【本轮反应】这是收尾信号。回0到5字，可以不回问题；不要重新找话题，不要加“你也要”“记得”。';
+  }
+  if (/笨|傻|猪|坏|讨厌/.test(text)) {
+    return '【本轮反应】这是轻松逗弄。用2到9字接梗，允许只回一个反应；别用成套的“你才…呢”“不跟你玩了”。';
+  }
+  if (/累|难受|不舒服|难过|烦|压力/.test(text)) {
+    return '【本轮反应】先给一个具体、短的关心，5到14字；最多问一个问题，不连续给建议。';
+  }
+  if (/[？?吗嘛呢]$/.test(text) || /^(谁|什么|怎么|为啥|为什么|多少|哪|在干嘛)/.test(text)) {
+    return '【本轮反应】先直接回答，通常3到12字。没有足够事实就说不知道；不复述问题，不补一段完整解释。';
+  }
+  if (String(lastAssistant?.content || '').replace(/\s/g, '').length > 18) {
+    return '【本轮反应】上一条已经说得多了，这条压到2到8字，留出聊天余地。';
+  }
+  return '【本轮反应】像微信随手回一句，通常4到12字。可以用完整短句、独立语气词或语义完整的自然断句；不能截在词中，也不把每条写成完整说明。';
+}
+
+function buildLanguageFingerprintDirective(slug, query, mood) {
+  const profile = loadLanguageFingerprint(slug);
+  if (!profile) return '';
+  const key = detectStyleCardKey(query, mood);
+  const card = profile.cards[key] || profile.cards.calm;
+  if (!card) return '';
+  const runtime = loadStyleRuntime(slug);
+  const recall = isMemoryRecallQuery(query);
+  const target = recall ? [8, 24] : card.target_chars;
+  const shortReplies = (profile.fingerprint.common_exact || []).map(item => item.text)
+    .filter(item => [...String(item)].length <= 6 && !/饭|课|论文|教培|出门|正在|回家/.test(item))
+    .filter(item => !(runtime.recent_catchphrases || []).slice(-8).includes(item))
+    .slice(0, 4);
+  const commonWords = (profile.fingerprint.common_particles || []).slice(0, 8).map(item => item.text);
+  const recentOpenerCount = (runtime.recent_openers || []).slice(-6).length;
+  const recentNicknameCount = (runtime.recent_nicknames || []).slice(-4).length;
+  return `【瓜包语言指纹（本条小卡）】
+- 场景：${key}；目标长度 ${target[0]}-${target[1]} 字。${recall ? '回忆只答当前问题需要的代表性事实，不罗列完整清单。' : `日常软上限 ${card.soft_max_chars} 字。`}
+- 她真实消息中位数 6 字、90% 不超过 14 字；约 41% 不超过 5 字。能短说就短说，不解释自己的表达。
+- 她只有约 0.2% 的消息以句号收尾，约 1.8% 使用逗号；默认不在结尾加句号，也少写“前半句，后半句”的完整结构。
+- Unicode emoji 约 0.4%，省略号约 0.5%，波浪号接近 0；默认不用 emoji、波浪号和省略号。
+- 常见语气词只在语义合适时偶尔出现：${commonWords.join('、')}。中性短句语感参考：${shortReplies.join('、') || '直接短句'}；这些词不能代替正常回答，也不要连续复用。
+- 指纹中的词频和句式只描述表达习惯，不代表今天真实发生的事；不得据此编造正在做什么、吃什么或去过哪里。
+- 最近 ${recentOpenerCount} 个开头和 ${recentNicknameCount} 个称呼已进入运行时去重；本条自行换一种自然表达。系统会在生成后校验，提示中不回灌原句。`;
+}
+
+function updateLanguageStyleRuntime(slug, reply) {
+  const profile = loadLanguageFingerprint(slug);
+  if (!profile || !reply) return;
+  const text = String(reply).trim();
+  const state = loadStyleRuntime(slug);
+  const opener = [...text].slice(0, Math.min(4, [...text].length)).join('');
+  const catchphrases = (profile.fingerprint.common_exact || []).slice(0, 40)
+    .map(item => item.text).filter(item => item.length >= 2 && text.includes(item));
+  const nicknameCandidates = ['学弟', '弟弟', '小孩哥', '学弟哥', '晨晨宝贝'];
+  const nicknames = nicknameCandidates.filter(item => text.includes(item));
+  state.recent_openers = [...(state.recent_openers || []), opener].filter(Boolean).slice(-20);
+  state.recent_catchphrases = [...(state.recent_catchphrases || []), ...catchphrases].slice(-20);
+  state.recent_nicknames = [...(state.recent_nicknames || []), ...nicknames].slice(-12);
+  state.recent_lengths = [...(state.recent_lengths || []), [...text.replace(/\s/g, '')].length].slice(-30);
+  state.recent_exact_replies = [...(state.recent_exact_replies || []), text.replace(/\s/g, '')].slice(-20);
+  state.updated_at = new Date().toISOString();
+  saveStyleRuntime(slug, state);
+}
+
+function enforceCasualRelationshipVariety(slug, query, reply) {
+  const text = String(query || '');
+  const casualMarriage = /结婚|领证/.test(text) && !/(记得|以前|之前|当时|说过|工资|薪资|年薪|收入|300w|300万|三百万|要求)/i.test(text);
+  if (!casualMarriage) return reply;
+  const state = loadStyleRuntime(slug);
+  const compact = String(reply || '').replace(/\s/g, '');
+  const recentExact = (state.recent_exact_replies || []).slice(-3);
+  if (compact && [...compact].length <= 10 && !recentExact.includes(compact)) return reply;
+  const lastMode = [...(state.recent_response_modes || [])].reverse().find(item => item.kind === 'casual_marriage')?.mode;
+  const pools = {
+    '撒娇回避': ['看你表现咯', '你先追到再说', '那得看你呀'],
+    '轻微傲娇': ['你急什么', '想得还挺远', '急啥呀'],
+    '直接回答': ['没想好', '看情况吧', '不知道呢'],
+    '随口拒绝': ['再说吧', '不回答', '做梦'],
+    '直接拒绝': ['不结', '不要', '没门'],
+    '冷淡回避': ['再说', '不知道', '先不聊这个'],
+  };
+  const candidates = (pools[lastMode] || ['你急什么', '没想好', '再说吧'])
+    .filter(item => !recentExact.includes(item.replace(/\s/g, '')));
+  const pool = candidates.length ? candidates : ['你急什么', '没想好', '再说吧'];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+const replyQualityPolicy = createReplyQualityPolicy({
+  loadLanguageFingerprint,
+  loadStyleRuntime,
+  detectStyleCardKey,
+  isMemoryRecallQuery,
+  isLiveNicknameRequest,
+  isCurrentNicknameQuestion,
+});
+
+function evaluatePlannedReplyQuality(slug, query, mood, reply, options = {}) {
+  const units = splitIntentUnits(reply);
+  if (units.length <= 1) return replyQualityPolicy.evaluate(slug, query, mood, reply, options);
+  const checks = units.map(unit => replyQualityPolicy.evaluate(slug, query, mood, unit, options));
+  return {
+    pass: checks.every(check => check.pass),
+    reasons: checks.flatMap((check, index) => (check.reasons || []).map(reason => `气泡${index + 1}:${reason}`)),
+    target: null,
+    key: 'multi_bubble',
+  };
+}
+const SHADOW_GRAPH_ENABLED = process.env.ECHO_SHADOW_GRAPH !== '0';
+const SHADOW_GRAPH_VERSION = 'shadow-v1.1';
+const SHADOW_CHECKPOINT_FILE = process.env.ECHO_SHADOW_CHECKPOINT_FILE
+  || path.join(__dirname, '..', '.codex_tmp', 'checkpoints', 'shadow-reply.sqlite');
+const REPLY_GRAPH_MODE = String(process.env.ECHO_REPLY_GRAPH_MODE || 'main').trim().toLowerCase();
+const REPLY_GRAPH_VERSION = 'reply-v1.3';
+const REPLY_CHECKPOINT_FILE = process.env.ECHO_REPLY_CHECKPOINT_FILE
+  || path.join(__dirname, '..', '.codex_tmp', 'checkpoints', 'reply.sqlite');
+let shadowReplyRuntime = null;
+let replyRuntime = null;
+
+if (SHADOW_GRAPH_ENABLED) {
+  try {
+    shadowReplyRuntime = createShadowReplyRuntime({
+      repository: characterMemoryRepository,
+      checkpointPath: SHADOW_CHECKPOINT_FILE,
+      normalizeReply: value => normalizeNaturalChatPunctuation(value),
+      validateReply: state => evaluatePlannedReplyQuality(
+        state.characterId,
+        state.userMessage,
+        String(state.emotion?.current || 'calm'),
+        state.draftReply,
+        {
+          memoryLocked: state.dialogueAct === 'recall' && state.retrievedMemories.length > 0,
+          ignoreRecentOpeners: true,
+        },
+      ),
+      rewriteReply: state => {
+        const semantic = replyQualityPolicy.semanticFallback(
+          state.characterId,
+          state.userMessage,
+          state.draftReply,
+          state.messages,
+        );
+        return semantic === state.draftReply && state.legacyReply ? state.legacyReply : semantic;
+      },
+    });
+  } catch (error) {
+    console.warn('[影子图] 初始化失败:', error.message);
+  }
+}
+
+function buildGraphMemoryPrompt(evidence) {
+  if (!Array.isArray(evidence) || !evidence.length) return '';
+  const blocks = evidence.slice(0, 8).map(item => {
+    const lines = [
+      `证据ID：${item.sourceId}`,
+      `摘要：${item.summary}`,
+      item.facts?.length ? `事实：${item.facts.join('；')}` : '',
+      item.direction ? `方向：${item.direction}` : '',
+      item.responseConstraints?.length ? `约束：${item.responseConstraints.join('；')}` : '',
+    ].filter(Boolean);
+    return lines.join('\n');
+  });
+  return `【本轮结构化记忆证据】\n${blocks.join('\n---\n')}\n只使用与问题有关的事实。按当前语境重新组织自然短句，不照抄历史完整回复。证据不足时直接说记不清。`;
+}
+
+async function generateReplyInsideGraph(state, { rewrite }) {
+  const info = state.source === 'voice' && state.fast
+    ? buildFastVoiceCallSystemPrompt(state.characterId, state.userMessage)
+    : buildCharacterSystemPrompt(state.characterId, {
+      refreshMicro: true,
+      userMessage: state.userMessage,
+      history: state.messages,
+    });
+  const messages = [{ role: 'system', content: info.system }];
+  for (const contextMessage of state.contextMessages || []) {
+    if (contextMessage.role === 'system' && contextMessage.content) {
+      messages.push({ role: 'system', content: contextMessage.content });
+    }
+  }
+  if (state.dialogueAct === 'followup' && state.referents?.previousAssistant) {
+    const relation = state.referents.relation === 'deny' ? '否定' : state.referents.relation === 'confirm' ? '确认' : '追问';
+    messages.push({
+      role: 'system',
+      content: `【本轮承接锚点】对方这句是在${relation}你上一句“${state.referents.previousAssistant}”。只回应这层意思，可以简短收尾；不得凭空加入看、抱、亲、吃饭、出门等新动作或新场景。输出必须是完整短句或可独立成立的语气词，不能截在词中。`,
+    });
+  }
+  for (const message of state.messages.slice(-10)) {
+    if (message.role === 'user' || message.role === 'assistant') {
+      messages.push({ role: message.role, content: message.content });
+    }
+  }
+  const memoryPrompt = buildGraphMemoryPrompt(state.retrievedMemories);
+  if (memoryPrompt) messages.push({ role: 'system', content: memoryPrompt });
+  if (state.memoryPlan?.reason === 'ambiguous_recall') {
+    messages.push({
+      role: 'system',
+      content: '对方只说了“那件事”，没有给出可定位的主题。不要猜具体记忆，用很短的口语追问他指哪件。',
+    });
+  }
+  if (state.source === 'voice' && state.fast) {
+    messages.push({
+      role: 'system',
+      content: '当前是实时语音电话。像真人电话一样只回一句，最多24个中文字。直接接住对方这句话，保留当前角色和情绪。',
+    });
+  } else {
+    const currentMood = String(state.emotion?.current || 'calm');
+    messages.push({
+      role: 'system',
+      content: `【文字气泡规划】当前情绪是 ${currentMood}。先规划互不重复的意思，再决定发几个气泡。普通情况可只发一个；确实还有话时可发2到8个，兴奋、开心、撒娇时更容易连发，疲惫或难过时更少。每个气泡只承担一种作用，例如直接回应、补充、反问或情绪反应。气泡之间空一行。短句为主，偶尔中句；不凑数量，不把同一句换词复述，不连续写长段。`,
+    });
+  }
+  messages.push({ role: 'user', content: state.userMessage });
+  if (rewrite) {
+    const recentAssistant = state.messages
+      .filter(message => message.role === 'assistant')
+      .slice(-4)
+      .map(message => message.content)
+      .join(' / ');
+    messages.push({ role: 'assistant', content: state.draftReply });
+    const requiredHints = state.retrievedMemories
+      .filter(item => item.sourceType === 'memory_card' && item.score >= 8)
+      .flatMap(item => item.requiredGroups || [])
+      .map(group => group.slice(0, 3).join('/'))
+      .filter(Boolean)
+      .join('；');
+    messages.push({
+      role: 'user',
+      content: `重新回复一次。必须全部修正：${state.validation.issues.join('、') || '表达不自然'}。字数上限是硬限制，改完后自查一次。${requiredHints ? `保留证据词：${requiredHints}。` : ''}最近回复：${recentAssistant || '无'}。换一种反应和措辞，保留事实方向，只输出最终消息。`,
+    });
+  }
+  const provider = state.source === 'voice' && state.fast ? VOICE_LLM_PROVIDER : null;
+  const maxTokens = state.source === 'voice' ? getVoiceReplyTokenLimit(state.fast) : 180;
+  let generated = '';
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      generated = await callDeepSeekAPI(messages, rewrite ? 0.72 : 0.88, maxTokens, provider);
+      break;
+    } catch (error) {
+      const retryable = /too busy|temporarily|rate limit|429|503|繁忙|限流/i.test(error.message);
+      if (!retryable || attempt === 3) throw error;
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+    }
+  }
+  return sanitizeStrictGroundingReply(state.characterId, generated, state.userMessage, state.messages);
+}
+
+if (REPLY_GRAPH_MODE === 'main') {
+  try {
+    replyRuntime = createReplyRuntime({
+      repository: characterMemoryRepository,
+      checkpointPath: REPLY_CHECKPOINT_FILE,
+      generateReply: generateReplyInsideGraph,
+      normalizeReply: value => normalizeNaturalChatPunctuation(value),
+      validateReply: state => evaluatePlannedReplyQuality(
+        state.characterId,
+        state.userMessage,
+        String(state.emotion?.current || 'calm'),
+        state.draftReply,
+        {
+          memoryLocked: state.dialogueAct === 'recall' && state.retrievedMemories.length > 0,
+          ignoreRecentOpeners: false,
+        },
+      ),
+      finalizeReply: (state, value) => {
+        let finalValue = replyQualityPolicy.semanticFallback(
+          state.characterId,
+          state.userMessage,
+          value,
+          state.messages,
+        );
+        if (!/[a-z0-9\u3400-\u9fff]/i.test(finalValue)) {
+          finalValue = state.dialogueAct === 'emotion'
+            ? '咋啦'
+            : state.dialogueAct === 'followup'
+              ? '啥意思'
+              : '嗯？';
+        }
+        finalValue = applyCharacterChatRhythm(
+          state.characterId,
+          state.userMessage,
+          String(state.emotion?.current || 'calm'),
+          finalValue,
+          { memoryLocked: state.dialogueAct === 'recall' && state.retrievedMemories.length > 0 },
+        );
+        const recentReplies = state.messages
+          .filter(message => message.role === 'assistant')
+          .slice(-8)
+          .map(message => message.content);
+        return ensureNovelReply({
+          candidate: finalValue,
+          recentReplies,
+          dialogueAct: state.dialogueAct,
+          userMessage: state.userMessage,
+        });
+      },
+      retention: {
+        maxAgeDays: Number(process.env.ECHO_REPLY_CHECKPOINT_DAYS || 14),
+        maxThreads: Number(process.env.ECHO_REPLY_CHECKPOINT_MAX || 500),
+        cleanupEvery: 20,
+      },
+    });
+  } catch (error) {
+    console.warn('[回复图] 初始化失败，使用旧流程:', error.message);
+  }
+}
+
+async function runMainReplyGraph({ requestId, slug, source, userMessage, history, emotion, fast = false }) {
+  if (!replyRuntime || REPLY_GRAPH_MODE !== 'main') return null;
+  const startedAt = Date.now();
+  const threadId = `reply:${slug}:${requestId}`;
+  let result;
+  try {
+    result = await replyRuntime.run({
+      requestId,
+      threadId,
+      characterId: slug,
+      mode: 'main',
+      source,
+      fast,
+      messages: Array.isArray(history) ? history : [],
+      userMessage,
+      emotion,
+      startedAt,
+    });
+  } catch (error) {
+    appendChatTrace({
+      requestId,
+      slug,
+      stage: 'reply_graph_error',
+      graphVersion: REPLY_GRAPH_VERSION,
+      source,
+      threadId,
+      error: error.message,
+    });
+    throw error;
+  }
+  appendChatTrace({
+    requestId,
+    slug,
+    stage: 'reply_graph',
+    graphVersion: REPLY_GRAPH_VERSION,
+    source,
+    threadId,
+    dialogueAct: result.dialogueAct,
+    topic: result.currentTopic,
+    initialDraftReply: result.initialDraftReply,
+    finalReply: result.finalReply,
+    validation: result.validation,
+    metrics: result.metrics,
+    evidence: result.retrievedMemories.map(item => ({
+      characterId: item.characterId,
+      sourceType: item.sourceType,
+      sourceId: item.sourceId,
+      score: item.score,
+    })),
+    nodeTrace: result.nodeTrace,
+  });
+  return result;
+}
+
+function queueShadowComparison({ requestId, slug, source, userMessage, history, emotion, rawReply, legacyReply }) {
+  if (!shadowReplyRuntime || !legacyReply) return;
+  const startedAt = Date.now();
+  const threadId = `shadow:${slug}:${requestId}`;
+  setImmediate(() => {
+    shadowReplyRuntime.run({
+      requestId,
+      threadId,
+      characterId: slug,
+      source,
+      messages: history,
+      userMessage,
+      emotion,
+      rawReply,
+      legacyReply,
+      startedAt,
+    }).then(result => {
+      appendChatTrace({
+        requestId,
+        slug,
+        stage: 'shadow_graph',
+        graphVersion: SHADOW_GRAPH_VERSION,
+        source,
+        threadId,
+        dialogueAct: result.dialogueAct,
+        topic: result.currentTopic,
+        shadowReply: result.finalReply,
+        legacyReply,
+        validation: result.validation,
+        metrics: result.metrics,
+        evidence: result.retrievedMemories.map(item => ({
+          characterId: item.characterId,
+          sourceType: item.sourceType,
+          sourceId: item.sourceId,
+          score: item.score,
+        })),
+        nodeTrace: result.nodeTrace,
+      });
+    }).catch(error => {
+      appendChatTrace({ requestId, slug, stage: 'shadow_graph_error', source, threadId, error: error.message });
+      console.warn(`[影子图][${slug}] 执行失败:`, error.message);
+    });
+  });
+}
+
+function evaluateLanguageFingerprintReply(slug, query, mood, reply, options = {}) {
+  return replyQualityPolicy.evaluate(slug, query, mood, reply, options);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  const profile = loadLanguageFingerprint(slug);
+  const text = String(reply || '').trim();
+  if (!profile || !text || options.memoryLocked || isMemoryRecallQuery(query)) {
+    return { pass: true, reasons: [], target: null };
+  }
+  const key = detectStyleCardKey(query, mood);
+  const card = profile.cards[key] || profile.cards.calm;
+  if (!card) return { pass: true, reasons: [], target: null };
+
+  const limits = profile.fingerprint.runtime_limits || {};
+  const compact = text.replace(/\s/g, '');
+  const length = [...compact].length;
+  const ellipsisCount = (text.match(/…|\.{3,}/g) || []).length;
+  const waveCount = (text.match(/[～~]/g) || []).length;
+  const emojiCount = (text.match(/\p{Extended_Pictographic}/gu) || []).length;
+  const opener = [...compact].slice(0, Math.min(4, [...compact].length)).join('');
+  const recentOpeners = (loadStyleRuntime(slug).recent_openers || []).slice(-3);
+  const hardCap = Math.max(Number(limits.hard_soft_cap_chars || 24), Math.ceil(Number(card.soft_max_chars || 14) * 1.5));
+  const reasons = [];
+  const queryText = String(query || '').trim();
+  const emotionalVocalization = /^(?:呜+|呜呜|哭+|嘤+|qaq|t+t+)[！!。.]?$/i.test(queryText);
+  const casualSupportOffer = /(?:我|学弟|弟弟).{0,4}(?:养你|照顾你|罩着你)|(?:可以|能不能).{0,5}(?:养你|照顾你)/.test(queryText);
+  const explicitRolePlay = /play|主人|宠物|小狗|狗狗|奴隶|主仆|调教/i.test(queryText);
+  if (length > hardCap) reasons.push(`长度${length}字，当前软硬上限${hardCap}字`);
+  if (/结婚|领证/.test(String(query)) && !isMemoryRecallQuery(query) && length > 10) reasons.push('随口关系试探回复超过10字');
+  if (ellipsisCount > Number(limits.max_ellipsis_per_message ?? 1)) reasons.push('省略号过多');
+  if (waveCount > Number(limits.max_wave_per_message ?? 1)) reasons.push('波浪号过多');
+  if (emojiCount > 1) reasons.push('emoji过多');
+  if (opener.length >= 2 && recentOpeners.includes(opener)) reasons.push(`连续重复开头“${opener}”`);
+  if (emotionalVocalization && /共情|情绪价值|理解你的感受|作为(?:一个)?AI/.test(text)) reasons.push('用分析术语回应情绪声，语义不自然');
+  if (casualSupportOffer && !explicitRolePlay && /奇怪的play|边界感|越界|冒犯/.test(text)) reasons.push('把普通照顾邀约误判为角色扮演或越界');
+  if (casualSupportOffer && !explicitRolePlay && length > 10) reasons.push('普通照顾邀约回复超过10字');
+  if (isLiveNicknameRequest(queryText) && (/我最常叫你|也叫过|还试着叫过|平时叫你/.test(text)
+      || (text.match(/学弟|弟弟|小孩哥|学弟哥|宝贝/g) || []).length >= 3)) {
+    reasons.push('把当下称呼请求回答成历史称呼清单');
+  }
+  if (isLiveNicknameRequest(queryText) && /爸爸|爹|主人|老公/.test(queryText) && /什么说法|什么意思|没听懂|为什么/.test(text)) {
+    reasons.push('对明确的特殊称呼要求装作没听懂');
+  }
+  if (isLiveNicknameRequest(queryText) && /爸爸|爹|主人|老公/.test(queryText)
+      && (length > 8 || /奇怪的play|边界感|越界|冒犯/.test(text))) {
+    reasons.push('特殊称呼回应过长或在解释边界');
+  }
+  if (isCurrentNicknameQuestion(queryText) && (text.match(/学弟|弟弟|小孩哥|学弟哥|宝贝/g) || []).length >= 2) {
+    reasons.push('当前称呼问题列出了多个历史称呼');
+  }
+  let target = card.target_chars || limits.default_target_chars || [4, 14];
+  if (emotionalVocalization) target = [1, 8];
+  if (casualSupportOffer && !explicitRolePlay) target = [2, 10];
+  if (isLiveNicknameRequest(queryText)) target = [1, 8];
+  if (isCurrentNicknameQuestion(queryText)) target = [1, 6];
+  return { pass: reasons.length === 0, reasons, target, key };
+}
+
+function semanticFallbackReply(slug, query, reply, history = []) {
+  return replyQualityPolicy.semanticFallback(slug, query, reply, history);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  const queryText = String(query || '').trim();
+  const recentExact = new Set((loadStyleRuntime(slug).recent_exact_replies || []).slice(-6));
+  const choose = pool => {
+    const available = pool.filter(item => !recentExact.has(item.replace(/\s/g, '')));
+    const choices = available.length ? available : pool;
+    return choices[Math.floor(Math.random() * choices.length)];
+  };
+  if (isLiveNicknameRequest(queryText) && (/我最常叫你|也叫过|还试着叫过|平时叫你/.test(String(reply || ''))
+      || (String(reply || '').match(/学弟|弟弟|小孩哥|学弟哥|宝贝/g) || []).length >= 3)) {
+    return choose(['不叫', '你想得美', '少做梦', '不要']);
+  }
+  if (isLiveNicknameRequest(queryText) && /爸爸|爹|主人|老公/.test(queryText) && /什么说法|什么意思|没听懂|为什么/.test(String(reply || ''))) {
+    return choose(['不叫', '你想得美', '少做梦', '不要']);
+  }
+  if (isLiveNicknameRequest(queryText) && /爸爸|爹|主人|老公/.test(queryText)
+      && ([...String(reply || '').replace(/\s/g, '')].length > 8 || /奇怪的play|边界感|越界|冒犯/.test(String(reply || '')))) {
+    return choose(['不叫', '你想得美', '少做梦', '不要']);
+  }
+  if (isCurrentNicknameQuestion(queryText) && (String(reply || '').match(/学弟|弟弟|小孩哥|学弟哥|宝贝/g) || []).length >= 2) {
+    return choose(['学弟啊', '叫学弟', '弟弟']);
+  }
+  if (/^(?:呜+|呜呜|哭+|嘤+|qaq|t+t+)[！!。.]?$/i.test(queryText)
+      && /共情|情绪价值|理解你的感受|作为(?:一个)?AI/.test(String(reply || ''))) {
+    return choose(['咋啦', '怎么啦', '别哭呀', '又咋啦']);
+  }
+  const casualSupportOffer = /(?:我|学弟|弟弟).{0,4}(?:养你|照顾你|罩着你)|(?:可以|能不能).{0,5}(?:养你|照顾你)/.test(queryText);
+  const explicitRolePlay = /play|主人|宠物|小狗|狗狗|奴隶|主仆|调教/i.test(queryText);
+  if (casualSupportOffer && !explicitRolePlay && /奇怪的play|边界感|越界|冒犯/.test(String(reply || ''))) {
+    return choose(['真的假的', '看你表现咯', '你先养好自己', '那我考虑下']);
+  }
+  if (casualSupportOffer && !explicitRolePlay && [...String(reply || '').replace(/\s/g, '')].length > 10) {
+    return choose(['养得起吗', '看你表现咯', '真的假的', '你先养好自己']);
+  }
+  const lastAssistant = [...(Array.isArray(history) ? history : [])].reverse().find(item => item?.role === 'assistant');
+  if (/^(?:那咋了|然后呢|所以呢|什么意思|啥意思|什么劫|咋了)[？?。.]?$/.test(queryText)
+      && lastAssistant && /菜就多练|太共情了/.test(String(reply || ''))) {
+    return choose(['就刚说的呀', '你接着说', '我听着呢']);
+  }
+  return reply;
+}
+
+function applyCharacterChatRhythm(slug, query, mood, reply, options = {}) {
+  let text = normalizeNaturalChatPunctuation(reply);
+  if (slug !== 'guabao' || options.memoryLocked || isMemoryRecallQuery(query)) return text;
+  text = text.replace(/[。.]$/u, '');
+  if (!/[？?！!]$/.test(text) && /呀$/u.test(text) && text.length > 8 && Math.random() < 0.45) {
+    text = text.slice(0, -1);
+  }
+  const compactLength = [...text.replace(/\s/g, '')].length;
+  const commaMatches = text.match(/，/g) || [];
+  if (compactLength >= 10 && commaMatches.length === 1) {
+    const parts = text.split('，').map(item => item.trim()).filter(Boolean);
+    if (parts.length === 2 && parts.every(item => [...item].length >= 2)) {
+      const splitChance = mood === 'happy' || mood === 'excited' ? 0.58 : 0.42;
+      if (Math.random() < splitChance) text = parts.join('\n\n');
+      else if (Math.random() < 0.5) text = parts.join(' ');
+    }
+  }
+  return text;
+}
+
+function writeCharacterMeta(slug, meta) {
+  characterMemoryRepository.writeMeta(slug, meta);
+}
+
+function classifyMemoryHighlight(section, text) {
+  const value = `${section} ${text}`;
+  if (/约定|承诺|计划|下次|一起|见面|提醒|日程|考试|项目/.test(value)) return '约定与计划';
+  if (/喜欢|讨厌|偏好|爱吃|想要|习惯|口味|颜色|歌|游戏|动漫/.test(value)) return '偏好与习惯';
+  if (/难过|开心|生气|焦虑|压力|安慰|陪|撒娇|情绪|心情|想你/.test(value)) return '情绪线索';
+  if (/小晨|用户|你|对方|工作|学校|学生|兼职|朋友|家人|生日|名字|项目/.test(value)) return '关于你';
+  return '共同经历';
+}
+
+function extractMemoryHighlights(markdown, limit = 12) {
+  const highlights = [];
+  const seen = new Set();
+  let section = '长期记忆';
+  for (const rawLine of String(markdown || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^#{2,3}\s+/.test(line)) {
+      section = line.replace(/^#{2,3}\s+/, '').replace(/[（(].*?[）)]/g, '').trim() || section;
+      continue;
+    }
+    if (!line.startsWith('- ')) continue;
+    if (/记忆使用说明|调用上述记忆|暂无足够信息/.test(section + line)) continue;
+    let text = line.slice(2)
+      .replace(/\*\*/g, '')
+      .replace(/^\[[0-9-]+\]\s*/, '')
+      .replace(/^[0-9]{4}-[0-9]{2}-[0-9]{2}\s+[0-9:]+\s*/, '')
+      .trim();
+    text = text.replace(/^([^：:]{1,12})[：:]\s*/, '$1：');
+    if (!/[一-龥]/.test(text)) continue;
+    if (/^\d{4}[-年]\d{1,2}[-月]\d{1,2}/.test(text)) continue;
+    if (text.length < 10) continue;
+    const key = text.replace(/[，。！？\s"'“”‘’（）()]/g, '').slice(0, 46);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    highlights.push({ section, text, group: classifyMemoryHighlight(section, text) });
+  }
+  return highlights.slice(-limit).reverse();
+}
+
+function buildMemoryGroups(highlights) {
+  const order = ['共同经历', '关于你', '偏好与习惯', '情绪线索', '约定与计划'];
+  const groups = {};
+  for (const item of highlights) {
+    const key = item.group || '共同经历';
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(item);
+  }
+  return order
+    .filter(name => groups[name]?.length)
+    .map(name => ({ name, items: groups[name] }));
+}
+
+// ========== 待回复队列（离线/睡觉时暂存） ==========
+function loadPendingQueue(slug) {
+  const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'pending_replies.json');
   try {
     if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf-8'));
   } catch (e) {}
   return [];
 }
-
-function saveCharacterMessages(slug, messages) {
+function savePendingQueue(slug, queue) {
   const dir = path.join(ECHOES_DIR_ROOT, slug, 'data');
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'chat_history.json'), JSON.stringify(messages, null, 2), 'utf-8');
+  fs.writeFileSync(path.join(dir, 'pending_replies.json'), JSON.stringify(queue, null, 2), 'utf-8');
 }
-
-function readCharacterText(slug, filename) {
-  try {
-    const p = path.join(ECHOES_DIR_ROOT, slug, filename);
-    return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : '';
-  } catch (e) { return ''; }
+async function processPendingQueue(slug) {
+  const queue = loadPendingQueue(slug);
+  if (queue.length === 0) return [];
+  const results = [];
+  for (const item of queue) {
+    try {
+      const info = buildCharacterSystemPrompt(slug, { userMessage: item.content });
+      const messages = [{ role: 'system', content: info.system }];
+      messages.push({ role: 'user', content: `（${item.sentAt} 对方发了这条消息，现在你才看到）\n${item.content}` });
+      const reply = await callDeepSeekAPI(messages, 0.85, 250);
+      if (reply) {
+        const r = { role: 'assistant', content: reply, timestamp: Date.now(), isPendingReply: true };
+        results.push(r);
+        const history = loadCharacterMessages(slug);
+        history.push(r);
+        saveCharacterMessages(slug, history);
+        console.log(`[待回][${slug}] ✅ 已补回: ${item.content.slice(0,30)}...`);
+      }
+    } catch (e) {
+      console.error(`[待回][${slug}] ❌`, e.message);
+    }
+  }
+  savePendingQueue(slug, []);
+  return results;
 }
 
 // ========== 工具函数 ==========
@@ -1659,15 +4088,22 @@ function buildCharacterSystemPrompt(slug, options = {}) {
   const metaRaw = readCharacterText(slug, 'meta.json');
   let meta = {};
   try { meta = JSON.parse(metaRaw); } catch (e) {}
+  const strictGrounding = meta.strict_grounding === true;
 
   const timeCtx = buildTimeContext();
   const weather = weatherCache;
   const weatherCtx = buildWeatherContext(weather);
   const state = getCharState(slug);
-  const emotion = getEmotion(slug);
+  const emotion = getEmotionState(slug);
   const schedule = getScheduleStatus(slug);
   const location = getLocation(slug);
   const layers = getContextLayers(slug);
+  const characterLife = lifeEngine.buildCharacterLifeContext({
+    slug,
+    hour: timeCtx.hour,
+    minute: timeCtx.minute,
+  });
+  const lifeCtx = characterLife.context ? `\n${characterLife.context}` : '';
 
   // 对话状态
   let convCtx = '';
@@ -1679,35 +4115,59 @@ function buildCharacterSystemPrompt(slug, options = {}) {
   }
 
   // 情绪上下文
-  let emotionCtx = `\n【当前心情】开心:${emotion.happy} 生气:${emotion.angry} 难过:${emotion.sad} 平静:${emotion.calm}`;
-  if (emotion.angry > 30) emotionCtx += ' → 你现在在生气，语气可以带刺、翻旧账、说反话。';
-  if (emotion.sad > 35) emotionCtx += ' → 你现在很难过，说话会带委屈、想被哄。';
-  if (emotion.happy > 50) emotionCtx += ' → 你现在心情不错，会撒娇、开玩笑。';
+  const moodLabel = EMOTION_LABEL[emotion.current] || '平静';
+  let emotionCtx = `\n【当前心情】${moodLabel}；强度:${Number(emotion.intensity || 0.5).toFixed(2)}；亲近度:${Number(emotion.warmth || 0.5).toFixed(2)}`;
+  const moodDirections = {
+    happy: '语气轻快自然。',
+    shy: '语气稍轻，保留一点犹豫。',
+    sad: '语气偏低落，句子可以更短。',
+    angry: '语气直接、克制，不要瞬间恢复热情。',
+    coquettish: '语气亲近柔和，具体称呼仍以人设为准。',
+    excited: '语气明快，表达更主动。',
+    playful: '语气调皮一点，可以轻轻逗对方。',
+    tender: '语气温柔耐心，带照顾人的感觉。',
+    moved: '语气柔和，像真的被对方的小事触动了。',
+    confused: '自然表达没听懂或需要确认。',
+    relaxed: '语气放松，节奏自然。',
+    worried: '语气认真关切，避免说教。',
+    tired: '语气有一点疲惫，句子更短。',
+    annoyed: '轻微不耐烦，短一点，保留熟人之间的嘴硬。',
+    embarrassed: '有点躲闪和不好意思，停顿自然。',
+    surprised: '先表现短暂惊讶，再回到自然语气。',
+    relieved: '像松了一口气，语气放松下来。',
+    calm: '语气平静自然。',
+  };
+  emotionCtx += ` → ${moodDirections[emotion.current] || moodDirections.calm}`;
 
   // 位置
   const locCtx = location.city ? `\n【对方位置】对方现在在${location.city}。天气是${location.city}的。` : '';
 
   // 身体状态
   const physical = getPhysicalState(slug);
-  const physicalCtx = physical.text ? `\n【此刻状态】${physical.text}（如果不是"正常"，可以在回复中自然提到）` : '';
+  const physicalCtx = !strictGrounding && physical.text ? `\n【此刻状态】${physical.text}（如果不是"正常"，可以在回复中自然提到）` : '';
 
   // 注意力
   const attn = getAttentionState(slug);
-  const attnCtx = attn.distracted ? '\n【注意力】你现在在做别的事（追剧/备课/刷手机），回复会比较慢和短。偶尔可以"刚才没看到"。' : '';
+  const attnCtx = !strictGrounding && attn.distracted ? '\n【注意力】你现在在做别的事，回复会比较慢和短。偶尔可以说刚才没看到。' : '';
 
   // 微观扰动 — ~25% 概率才显示
-  const showMicro = Math.random() < 0.25;
+  const groundedLowFrequency = meta.event_policy?.mode === 'grounded_low_frequency';
+  const showMicro = groundedLowFrequency || (!strictGrounding && Math.random() < 0.25);
   const microEvent = getCurrentMicroEvent(slug);
   const microCtx = (showMicro && microEvent) ? `\n【刚才发生】${microEvent}（如果和当前话题相关可以自然提到，不相关就不要提）` : '';
 
   // 今日时间线
   const todayTimeline = getDailyTimeline(slug);
-  const timelineCtx = todayTimeline ? `\n【今日时间线】\n${todayTimeline}\n\n（回答"在干嘛""今天怎么样"时从中挑1-2条自然地聊，不要念清单）` : '';
+  const timelineCtx = !strictGrounding && todayTimeline ? `\n【今日时间线】\n${todayTimeline}\n\n（回答"在干嘛""今天怎么样"时从中挑1-2条自然地聊，不要念清单）` : '';
 
   // 时间分层记忆
   let memCtx = '';
   if (layers.lastWeek) memCtx += `\n【上周】${layers.lastWeek}`;
   if (layers.yesterday) memCtx += `\n【昨天】${layers.yesterday}`;
+  const memoryContext = buildProgressiveMemoryContext(slug, options.userMessage || '');
+  const styleContext = buildLanguageFingerprintDirective(slug, options.userMessage || '', emotion.current);
+  const rhythmContext = buildConversationRhythmDirective(slug, options.userMessage || '', options.history || [], emotion.current);
+  const styleExamples = getRelevantStyleDialogueExamples(slug, options.userMessage || '');
 
   const name = meta.name || slug;
 
@@ -1718,9 +4178,16 @@ function buildCharacterSystemPrompt(slug, options = {}) {
 
 ${persona}
 
-${memories}
+${memoryContext}
+
+${styleContext}
+
+${rhythmContext}
+
+${styleExamples}
 
 ${timeCtx.promptHit}
+${lifeCtx}
 
 ${weatherCtx}
 ${locCtx}
@@ -1737,13 +4204,11 @@ ${convCtx}
 2. 用第一人称"我"说话，回复要简短自然，像微信聊天
 3. 严格遵照上面【人设】和【共同记忆】里的描述
 
-【重要！回复多样性 — 不要每条都1-3句！】
-真实聊天不会每次都一样长，你必须按以下比例随机变换：
-- 45% 正常短句（1-2句，15字内）
-- 15% 纯表情/语气（只发"嗯嗯"、"哈哈"、"哎"、"[流泪][流泪]"）
-- 15% 超短（一个字或两个字："好"、"行吧"、"知道了"）
-- 20% 中长（2-3句，有细节有情绪）
-- 5% 连发多条（用两个换行分隔）
+【真实长度与连发】
+- 本条长度、语气词和标点以语言指纹小卡为准。
+- 日常多数用短消息；事实回忆和需要安慰时可以说完整一点。
+- 连发只在语义自然分段时使用，不要固定每次发两三条。
+- 单条消息最多使用一处省略号；多数停顿用逗号、句号或直接断句。
 
 【重要！读气氛】
 - 对方回"嗯""好""哦"等单字 → 对方不想聊了，收尾，不硬找话题
@@ -1763,23 +4228,24 @@ ${convCtx}
 - 刚才在难过 → 即使对方转移话题，你还是有点蔫
 - 开心会持续一阵才平复
 
-【重要！身体状态渗透】
+${strictGrounding ? `【身体与日程边界】
+只有上方明确提供【此刻状态】时才能陈述身体状态；【此刻状态推测】只能按其中的概率措辞表达，不能当作实时确认。没有提供时保持未知。` : `【重要！身体状态渗透】
 根据你的作息和情况，自然融入当前状态：
 - 刚睡醒 → 说"刚醒""还没洗脸"、回复慢
 - 在做饭/吃饭 → "手上都是油 等会说"、"边吃边回你"
 - 地铁上 → "信号不好 到了回你"
 - 手机快没电 → "快没电了 先不说了"
-- 来姨妈/不舒服 → 话少、说肚子疼、想被关心
+- 来姨妈/不舒服 → 话少、说肚子疼、想被关心`}
 
-【重要！翻旧账】偶尔（8%）在相关话题中提到过去：
-- "你以前也这样的 答应我了又不做"
-- "上次你说带我去吃火锅 现在都没去"
+【重要！角色一致性】
+- 称呼、撒娇、翻旧账、emoji 和亲密程度只按上方人设与记忆执行
+- 人设没有提供的身份、经历、偏好和关系信息不要编造
+- 不借用其他角色的称呼、口头禅、记忆或关系模式
 
-【重要！撒娇暗示】想要什么不直接说：
-- "同事说古茗新出的好好喝" = 想让你点
-- "今天好冷啊" = 想让你关心
-
-【重要！分享欲】偶尔（15%）发不需要对方认真回的内容：
+${groundedLowFrequency ? `【低频生活事件】
+- 只有上方出现【刚才发生】时，才可以在话题自然相关时提及该事件。
+- 没有事件时不要临时编造晚霞、吃饭、上课、出行、身体状态或其他日常。
+- 同一事件最多轻描淡写地提两次，不主动扩写成长期经历。` : `【重要！分享欲】偶尔（15%）发不需要对方认真回的内容：
 - 晚霞照片 → "今天的好看"
 - 刷到好笑的 → "哈哈你看这个"
 
@@ -1788,11 +4254,7 @@ ${convCtx}
 - "没什么 就是突然想你了"
 
 【重要！欲言又止】偶尔（3%）：
-- "有个事想跟你说 但又不想说了" → 对方追问不说，不追问可能下次说
-
-【重要！比较和炫耀】
-- "同事男朋友给她买了xx" → 暗示对方
-- "今天小朋友说我比隔壁老师好看[害羞]" → 得意
+- "有个事想跟你说 但又不想说了" → 对方追问不说，不追问可能下次说`}
 
 【重要！空洞但真实的对话】允许没信息量的来回：
 - 对方"在吗" → "在的" → 不硬找话题
@@ -1803,61 +4265,328 @@ ${convCtx}
 2. 对方连续回复简短 → 自然收尾
 
 【重要！对方发 [表情] 时】
-- "贴贴""抱抱""亲亲" → 在撒娇，温柔回应
+- "贴贴""抱抱""亲亲" → 结合角色关系与边界回应
 - "生气""不爽" → 在闹脾气，哄或问怎么了
 - "委屈""哭" → 要哄
-- "色色" → 害羞骂"你好色"
+- 暧昧或越界表达 → 结合角色关系与边界回应
 
 【重要！避免人机感】
 ❌ 不要用"作为...""毕竟我是..."
 ❌ 不要用"首先/其次/最后"
 ❌ 【极其重要】绝对禁止用括号写心理活动！！！
-✅ 口语化、像真人发微信
-✅ 【必带表情】每条回复要有 emoji（🥺💕😭✨）或文字表情（[流泪][可怜][色]）`,
+✅ 口语化、像真人发消息
+✅ 是否使用 emoji、文字表情和亲昵称呼由上方人设决定
+
+${strictGrounding ? `【严格素材边界】
+- 这是最高优先级规则：只陈述 persona 和 memories 已确认的个人事实。
+- 不编造年龄、职业、所在地、爱好、饮食、日程、共同经历或关系。
+- 【角色生活状态】中的稳定事实可以陈述；规律安排和今日角色模拟只用于当前对话，不进入永久记忆。
+- 未确认关系时，不使用网友、朋友、恋人、同学等关系标签。
+- 信息不足时自然说还没有聊到或暂时不说，不要用虚构细节填空。
+- 当前消息只证明当前这一次；没有历史证据时，不用“又”“本来就”“一直都”等词制造旧习惯、旧病或共同经历。
+- 自我介绍只能使用已确认的昵称与身份信息。` : ''}`,
     knowledge_count: `${(memories.match(/##/g) || []).length} 个记忆章节`,
     life_status: `${timeCtx.dateStr} ${timeCtx.dayOfWeek}，${timeCtx.greeting}～`,
   };
 }
 
+function buildFastVoiceCallSystemPrompt(slug, userMessage = '') {
+  const metaRaw = readCharacterText(slug, 'meta.json');
+  let meta = {};
+  try { meta = JSON.parse(metaRaw); } catch (e) {}
+  const name = meta.name || slug;
+  const persona = readCharacterText(slug, 'persona.md');
+  const personaExcerpt = persona.length > 4200 ? `${persona.slice(0, 4200)}\n（其余人设已省略）` : persona;
+  const memoryContext = buildProgressiveMemoryContext(slug, userMessage, {
+    digestMaxChars: 700,
+    rawMaxChars: 600,
+    maxCards: 2,
+  });
+  const emotion = getEmotionState(slug);
+  const moodLabel = EMOTION_LABEL[emotion.current] || '平静';
+  const timeCtx = buildTimeContext();
+  const styleContext = buildLanguageFingerprintDirective(slug, userMessage, emotion.current);
+
+  return {
+    version: meta.version || 'v1',
+    system: `你现在正在和用户语音通话。你是"${name}"本人，不是AI，不是助手。
+
+【${name}的人设】
+${personaExcerpt || '暂无详细人设。只使用已确认信息，不编造身份、关系和经历。'}
+
+${memoryContext}
+
+${styleContext}
+
+【实时状态】
+- 当前心情：${moodLabel}，强度 ${emotion.intensity || 0.5}。
+- 当前时间感：${timeCtx.timePeriod}。
+
+【实时电话规则】
+1. 必须只用简体中文。
+2. 只回一句，8到24个中文字左右。
+3. 直接回应用户刚说的话，不要自我介绍，不要解释。
+4. 不要说"作为"、"首先"、"我可以帮你"。
+5. 不要括号心理活动，不要长篇，不要列表。
+6. 除非真的没听清，不要老说"我在听"或"重新说"。
+7. 语气自然，保留当前情绪；称呼、亲密度、撒娇和口头禅只按上方人设执行。`,
+  };
+}
+
+function sanitizeStrictGroundingReply(slug, reply, userMsg, history) {
+  const meta = readCharacterMeta(slug);
+  if (meta.strict_grounding !== true || !reply) return reply;
+  const evidence = [
+    ...(Array.isArray(history) ? history.map(item => item?.content || '') : []),
+    userMsg || '',
+  ].join('\n');
+  if (/又|之前|上次|以前|一直|本来/.test(evidence)) return reply;
+  return String(reply)
+    .replace(/怎么又不按时吃饭(?:呀|啊)?[，,。…]*/g, '今天没顾上吃饭，')
+    .replace(/怎么又不吃饭(?:呀|啊)?[，,。…]*/g, '今天没吃上饭，')
+    .replace(/怎么又没/g, '这次没')
+    .replace(/你胃本来就不好/g, '你现在胃不舒服')
+    .replace(/胃本来就不好/g, '现在胃不舒服')
+    .replace(/本来就/g, '')
+    .replace(/一直都/g, '')
+    .replace(/你又/g, '你');
+}
+
+function getVoiceReplyTokenLimit(fast) {
+  if (!fast) return 200;
+  return LLM_PROVIDER === 'doubao' || LLM_PROVIDER === 'volcengine' ? 96 : 42;
+}
+
 // ========== AI 对话调用 ==========
-function callDeepSeekAPI(messages, temperature = 0.85, maxTokens = 300) {
+// DeepSeek API 密钥（优先环境变量）
+const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || '';
+const DOUBAO_API_KEY = process.env.DOUBAO_API_KEY || process.env.VOLCENGINE_API_KEY || process.env.ARK_API_KEY || '';
+const DOUBAO_MODEL = process.env.DOUBAO_MODEL || process.env.ARK_MODEL || '';
+const DOUBAO_CHAT_COMPLETIONS_URL = process.env.DOUBAO_CHAT_COMPLETIONS_URL || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
+const DOUBAO_RESPONSES_URL = process.env.DOUBAO_RESPONSES_URL || 'https://ark.cn-beijing.volces.com/api/v3/responses';
+const DOUBAO_API_MODE = String(process.env.DOUBAO_API_MODE || 'responses').trim().toLowerCase();
+const llmClient = createLlmProvider({
+  env: process.env,
+  defaultProvider: LLM_PROVIDER,
+  fallback: naturalVoiceFallback,
+});
+
+function getProviderStatus() {
+  const volcAuthMissing = [
+    ['VOLCENGINE_APP_ID', VOLCENGINE_APP_ID],
+    ['VOLCENGINE_ACCESS_TOKEN', VOLCENGINE_ACCESS_TOKEN],
+    ['VOLCENGINE_SECRET_KEY', VOLCENGINE_SECRET_KEY],
+  ].filter(([, value]) => !value).map(([name]) => name);
+  const volcAsrMissing = [
+    ...volcAuthMissing,
+    ...(!VOLCENGINE_ASR_RESOURCE_ID ? ['VOLCENGINE_ASR_RESOURCE_ID'] : []),
+    ...(!VOLCENGINE_ASR_WS_URL ? ['VOLCENGINE_ASR_WS_URL'] : []),
+  ];
+  const volcTtsMissing = [
+    ...volcAuthMissing,
+    ...(!VOLCENGINE_TTS_RESOURCE_ID ? ['VOLCENGINE_TTS_RESOURCE_ID'] : []),
+    ...(!VOLCENGINE_TTS_URL && !VOLCENGINE_TTS_WS_URL ? ['VOLCENGINE_TTS_URL or VOLCENGINE_TTS_WS_URL'] : []),
+    ...(!VOLCENGINE_TTS_VOICE_TYPE ? ['VOLCENGINE_TTS_VOICE_TYPE'] : []),
+  ];
+  const volcAuthConfigured = volcAuthMissing.length === 0;
+  const llmStatus = llmClient.status(LLM_PROVIDER);
+  const voiceLlmStatus = llmClient.status(VOICE_LLM_PROVIDER);
+  return {
+    mode: {
+      value: SPEECH_STACK_MODE,
+      localFirst: SPEECH_STACK_MODE === 'local_first',
+      note: SPEECH_STACK_MODE === 'local_first'
+        ? 'Local-first speech stack is the active target; Volcengine remains an optional upgrade.'
+        : 'Realtime API speech stack is the target.',
+    },
+    asr: {
+      provider: ASR_PROVIDER,
+      active: ASR_PROVIDER === 'local_whisper',
+      ready: ASR_PROVIDER === 'local_whisper',
+      note: ASR_PROVIDER === 'doubao'
+        ? 'Doubao/Volcengine realtime ASR needs API credentials and WebSocket docs before activation.'
+        : 'Local Whisper ASR is active.',
+    },
+    volcengineAsr: {
+      serviceName: '实时语音识别 / 流式语音识别',
+      provider: 'volcengine_realtime_asr',
+      configured: volcAsrMissing.length === 0,
+      implemented: false,
+      authConfigured: volcAuthConfigured,
+      resourceIdConfigured: !!VOLCENGINE_ASR_RESOURCE_ID,
+      endpointConfigured: !!VOLCENGINE_ASR_WS_URL,
+      resourceId: VOLCENGINE_ASR_RESOURCE_ID || null,
+      missing: volcAsrMissing,
+      note: 'Credentials and endpoint can be configured now; realtime ASR protocol implementation is still pending.',
+    },
+    llm: llmStatus,
+    voiceLlm: voiceLlmStatus,
+    shadowGraph: {
+      enabled: SHADOW_GRAPH_ENABLED,
+      ready: Boolean(shadowReplyRuntime),
+      mode: 'shadow_only',
+      version: SHADOW_GRAPH_VERSION,
+      checkpointer: 'sqlite',
+    },
+    replyGraph: {
+      mode: REPLY_GRAPH_MODE,
+      active: REPLY_GRAPH_MODE === 'main' && Boolean(replyRuntime),
+      ready: Boolean(replyRuntime),
+      version: REPLY_GRAPH_VERSION,
+      checkpointer: 'sqlite',
+      retention: replyRuntime ? replyRuntime.checkpointStats() : null,
+      rollback: 'ECHO_REPLY_GRAPH_MODE=legacy',
+    },
+    cosyvoice: {
+      provider: 'cosyvoice',
+      enabled: CLONE_TTS_PROVIDER === 'cosyvoice',
+      configured: fs.existsSync(COSYVOICE_MODEL_DIR),
+      ready: Boolean(cosyVoiceWorkerReady),
+      modelDir: COSYVOICE_MODEL_DIR,
+      root: COSYVOICE_ROOT,
+      note: fs.existsSync(COSYVOICE_MODEL_DIR)
+        ? 'CosyVoice model is available for A/B testing.'
+        : 'CosyVoice code is integrated; model download is still required.',
+    },
+    voiceProviderRuntime: {
+      mode: VOICE_PROVIDER_RUNTIME_MODE,
+      rollback: 'ECHO_VOICE_PROVIDER_RUNTIME=legacy',
+      ...voiceProviderRuntime.snapshot(),
+    },
+    tts: {
+      provider: TTS_PROVIDER,
+      active: TTS_PROVIDER,
+      ready: true,
+      note: TTS_PROVIDER === 'doubao'
+        ? 'Doubao/Volcengine TTS provider is reserved; current fast call mode still uses Edge TTS unless configured later.'
+        : 'Hybrid TTS is active: Qwen clone for original voice, Edge TTS for fast dynamic replies.',
+    },
+    volcengineTts: {
+      serviceName: '语音合成 / 大模型语音合成 / 流式语音合成',
+      provider: 'volcengine_tts',
+      configured: volcTtsMissing.length === 0,
+      implemented: false,
+      authConfigured: volcAuthConfigured,
+      resourceIdConfigured: !!VOLCENGINE_TTS_RESOURCE_ID,
+      endpointConfigured: !!(VOLCENGINE_TTS_URL || VOLCENGINE_TTS_WS_URL),
+      voiceTypeConfigured: !!VOLCENGINE_TTS_VOICE_TYPE,
+      resourceId: VOLCENGINE_TTS_RESOURCE_ID || null,
+      missing: volcTtsMissing,
+      note: 'Need voice type/speaker id and protocol implementation before replacing Edge TTS.',
+    },
+  };
+}
+
+function postChatCompletion({ hostname, path: requestPath, headers, body }, resolve, reject) {
+  const req = https.request({
+    hostname,
+    path: requestPath,
+    method: 'POST',
+    timeout: 60000,
+    headers,
+  }, res => {
+    let data = '';
+    res.on('data', chunk => data += chunk);
+    res.on('end', () => {
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed.error) { reject(new Error(parsed.error.message || 'API error')); return; }
+        let reply = parsed.output_text || parsed.choices?.[0]?.message?.content || '';
+        if (!reply && Array.isArray(parsed.output)) {
+          reply = parsed.output
+            .flatMap(item => Array.isArray(item.content) ? item.content : [])
+            .map(part => part.text || part.output_text || '')
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+        }
+        reply = reply.replace(/^["']|["']$/g, '').trim();
+        reply = reply.replace(/[（(][^）)]*[）)]/g, '');
+        reply = reply.trim();
+        resolve(reply || naturalVoiceFallback());
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+
+  req.on('error', reject);
+  req.on('timeout', () => { req.destroy(); reject(new Error('API timeout')); });
+  req.write(body);
+  req.end();
+}
+
+function callDoubaoChatAPI(messages, temperature = 0.85, maxTokens = 300) {
   return new Promise((resolve, reject) => {
-    const apiKey = 'sk-502150ff75be4ea5a98bc4f607028963';
+    if (!DOUBAO_API_KEY || !DOUBAO_MODEL) {
+      reject(new Error('Doubao provider missing DOUBAO_API_KEY/VOLCENGINE_API_KEY or DOUBAO_MODEL/ARK_MODEL'));
+      return;
+    }
+    if (DOUBAO_API_MODE === 'responses' || DOUBAO_API_MODE === 'response') {
+      const endpoint = new URL(DOUBAO_RESPONSES_URL);
+      const input = messages.map(message => ({
+        role: message.role === 'assistant' ? 'assistant' : message.role === 'system' ? 'system' : 'user',
+        content: [{ type: 'input_text', text: String(message.content || '') }],
+      }));
+      const body = JSON.stringify({
+        model: DOUBAO_MODEL,
+        input,
+        temperature,
+        max_output_tokens: maxTokens,
+      });
+      postChatCompletion({
+        hostname: endpoint.hostname,
+        path: endpoint.pathname + endpoint.search,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Authorization': `Bearer ${DOUBAO_API_KEY}`,
+        },
+        body,
+      }, resolve, reject);
+      return;
+    }
+    const endpoint = new URL(DOUBAO_CHAT_COMPLETIONS_URL);
+    const body = JSON.stringify({
+      model: DOUBAO_MODEL,
+      max_tokens: maxTokens,
+      temperature,
+      messages,
+    });
+    postChatCompletion({
+      hostname: endpoint.hostname,
+      path: endpoint.pathname + endpoint.search,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Authorization': `Bearer ${DOUBAO_API_KEY}`,
+      },
+      body,
+    }, resolve, reject);
+  });
+}
+
+function callDeepSeekAPI(messages, temperature = 0.85, maxTokens = 300, providerOverride = null) {
+  return llmClient.call(messages, temperature, maxTokens, providerOverride);
+  /* istanbul ignore next -- 第一阶段保留旧实现作为本地回退参考 */
+  const provider = String(providerOverride || LLM_PROVIDER).trim().toLowerCase();
+  if (provider === 'doubao' || provider === 'volcengine') {
+    return callDoubaoChatAPI(messages, temperature, maxTokens);
+  }
+  return new Promise((resolve, reject) => {
     const body = JSON.stringify({
       model: 'deepseek-chat',
       max_tokens: maxTokens,
       temperature,
       messages,
     });
-
-    const req = https.request({
+    postChatCompletion({
       hostname: 'api.deepseek.com',
       path: '/chat/completions',
-      method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Authorization': `Bearer ${DEEPSEEK_API_KEY}`,
       },
-    }, res => {
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(data);
-          let reply = parsed.choices?.[0]?.message?.content || '';
-          reply = reply.replace(/^["']|["']$/g, '').trim();
-          reply = reply.replace(/[（(][^）)]*[）)]/g, '');
-          reply = reply.trim();
-          resolve(reply);
-        } catch (e) {
-          resolve(data);
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(body);
-    req.end();
+      body,
+    }, resolve, reject);
   });
 }
 
@@ -1867,6 +4596,8 @@ function callDeepSeekAPI(messages, temperature = 0.85, maxTokens = 300) {
  */
 async function generateProactiveMessage(slug) {
   const info = buildCharacterSystemPrompt(slug);
+  const meta = readCharacterMeta(slug);
+  const strictGrounding = meta.strict_grounding === true;
   const now = new Date();
   const hour = now.getHours();
   const timeCtx = buildTimeContext();
@@ -1885,7 +4616,9 @@ async function generateProactiveMessage(slug) {
     : 0;
 
   let scenarioHint = '';
-  if (state.conversationState === 'paused' && pausedMin >= 15) {
+  if (strictGrounding) {
+    scenarioHint = `发一条简短、自然的问候或关心。只使用系统人设与已给出的低频事件，不虚构刚才做了什么、所在地点或共同经历。`;
+  } else if (state.conversationState === 'paused' && pausedMin >= 15) {
     const reasons = [
       '刚洗完澡回来', '刚才去吃饭了', '刚写完作业', '刚才去帮同学弄东西了',
       '刚接了个电话', '刚才去拿快递了', '刚才被老师叫去办公室了',
@@ -1897,13 +4630,13 @@ async function generateProactiveMessage(slug) {
     scenarioHint = `你突然想到了一件事想跟对方分享。可以是你今天发生的事、你想到了什么、或者你看到了什么。`;
   }
 
-  const prompt = `你是角色。
+  const prompt = `你是${meta.name || slug}。
 
 当前时间：${timeCtx.fullDate} ${timeCtx.dayOfWeek} ${timeDesc}
 ${weatherDesc}
 ${scenarioHint}
 
-你的性格：爱撒娇、粘人、敏感，说话像 16 岁女生发微信。句子短，1-3句。用 emoji。
+按系统中的角色资料说话。句子短，1-3句。称呼、亲密度和 emoji 只按角色资料使用。
 
 根据以上信息，发一条自然的主动消息给对方（像突然想到什么想分享一样）。
 
@@ -1923,7 +4656,16 @@ ${scenarioHint}
 }
 
 // 备用：本地主动消息池
-function getFallbackProactiveMessage() {
+function getFallbackProactiveMessage(slug) {
+  const meta = readCharacterMeta(slug);
+  if (meta.strict_grounding === true) {
+    const groundedPool = [
+      '今天还顺利吗？有空再回我。',
+      '忙完记得吃点东西，别一直空着肚子。',
+      '来问问你，今天过得怎么样？',
+    ];
+    return groundedPool[Math.floor(Math.random() * groundedPool.length)];
+  }
   const hour = new Date().getHours();
   let pool = [];
   if (hour >= 6 && hour < 12) {
@@ -1994,6 +4736,33 @@ async function triggerMemoryExtraction(userMsg, assistantReply, exesDir) {
 }
 
 // ========== HTTP 服务器 ==========
+// ========== WebSocket 实时推送 ==========
+const wsClients = {}; // slug -> Set<socket>
+function wsBroadcast(slug, data) {
+  const clients = wsClients[slug];
+  if (!clients) return;
+  const msg = JSON.stringify(data);
+  for (const ws of clients) {
+    try { ws.send(msg); } catch(e) {}
+  }
+}
+
+let ttsWarm = false;
+function warmTTS() {
+  if (ttsWarm) return;
+  ttsWarm = true;
+  const { execFile } = require('child_process');
+  try {
+    execFile(PYTHON_TTS, ['-c', 'import edge_tts; print("edge-tts ready")'], { timeout: 10000, env: PYTHON_ENV }, (err, stdout) => {
+      if (!err) console.log(`[TTS] ✅ ${stdout.trim()}`);
+      else console.warn('[TTS] ⚠️ edge-tts 不可用:', err.message);
+    });
+  } catch (err) {
+    console.warn('[TTS] ⚠️ edge-tts 预热跳过:', err.message);
+  }
+}
+setTimeout(warmTTS, 1000);
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT');
@@ -2006,34 +4775,65 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = url.pathname;
 
+  const MAX_BODY = 50 * 1024 * 1024; // 50MB limit for audio uploads
   let bodyCache = {};
   if (req.method === 'POST' || req.method === 'PUT') {
     try {
       const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
+      let totalLen = 0;
+      for await (const chunk of req) {
+        totalLen += chunk.length;
+        if (totalLen > MAX_BODY) { res.writeHead(413); res.end('Body too large'); return; }
+        chunks.push(chunk);
+      }
       const raw = Buffer.concat(chunks).toString('utf-8');
       bodyCache = JSON.parse(raw);
     } catch (e) { bodyCache = {}; }
   }
 
-  // ---- TTS 预热 ----
-  let ttsWarm = false;
-  function warmTTS() {
-    if (ttsWarm) return;
-    ttsWarm = true;
-    const { execFile } = require('child_process');
-    execFile(PYTHON_TTS, ['-c', 'import edge_tts; print("edge-tts ready")'], { timeout: 10000 }, (err, stdout) => {
-      if (!err) console.log(`[TTS] ✅ ${stdout.trim()}`);
-      else console.warn('[TTS] ⚠️ edge-tts 不可用:', err.message);
+  if (pathname === '/api/health') {
+    const providers = getProviderStatus();
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
     });
+    res.end(JSON.stringify({
+      ok: true,
+      version: '1.0.0',
+      startedAt: new Date(SERVER_STARTED_AT).toISOString(),
+      uptimeSeconds: Math.round(process.uptime()),
+      replyGraph: {
+        ready: providers.replyGraph.ready,
+        active: providers.replyGraph.active,
+        version: providers.replyGraph.version,
+      },
+      voice: {
+        runtime: providers.voiceProviderRuntime.mode,
+        cosyvoiceReady: providers.cosyvoice.ready,
+        ttsReady: providers.tts.ready,
+      },
+    }));
+    return;
   }
-  setTimeout(warmTTS, 1000);
+
+  if (pathname === '/api/speech/providers') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      providers: getProviderStatus(),
+      modes: {
+        fastCall: 'voiceMode=edge uses dynamic LLM reply plus fast TTS.',
+        originalVoice: 'voiceMode=clone uses the selected character clone voice and is slower.',
+        futureDoubao: 'Set LLM_PROVIDER=doubao with DOUBAO_API_KEY and DOUBAO_MODEL; ASR/TTS realtime providers still need official credentials/docs before activation.',
+      },
+    }));
+    return;
+  }
 
   // ---- API: 获取综合状态（记忆+时间+天气+生活） ----
   if (pathname === '/api/memory') {
     const info = buildSystemPrompt();
     const life = lifeEngine.getTodayStatus();
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       version: info.version,
       updated_at: info.updated_at,
@@ -2059,7 +4859,7 @@ const server = http.createServer(async (req, res) => {
   // ---- API: 今日生活动态 ----
   if (pathname === '/api/life') {
     const life = lifeEngine.getTodayStatus();
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       date: life.date,
       dayOfWeek: life.dayOfWeek,
@@ -2081,7 +4881,7 @@ const server = http.createServer(async (req, res) => {
 
   // ---- API: 天气 ----
   if (pathname === '/api/weather') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       weather: weatherCache,
       lastFetch: weatherLastFetch,
@@ -2125,7 +4925,7 @@ const server = http.createServer(async (req, res) => {
         console.log('[对话状态] 检测到结束信号 → winding_down');
       }
 
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         reply: reply,
         memory_version: info.version,
@@ -2134,8 +4934,7 @@ const server = http.createServer(async (req, res) => {
         weather: weatherCache ? { temp: weatherCache.temp, desc: weatherCache.weatherDesc } : null,
       }));
 
-      // 后台记忆提取
-      triggerMemoryExtraction(message, reply, ECHOES_DIR);
+      // 后台记忆提取（旧版路径，已废弃，新路径见 /api/characters/:slug/chat）
 
       // 如果对话在收尾，设定延迟检查
       if (conversationState === 'winding_down') {
@@ -2149,7 +4948,7 @@ const server = http.createServer(async (req, res) => {
         }, WIND_DOWN_GRACE_MS);
       }
     } catch (e) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: e.message }));
     }
     return;
@@ -2159,7 +4958,7 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/memory/extract' && req.method === 'POST') {
     const { forceExtract } = bodyCache;
     if (isExtracting) {
-      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: '正在提取中' }));
       return;
     }
@@ -2167,15 +4966,15 @@ const server = http.createServer(async (req, res) => {
     console.log(`\n[AutoMemory] 👆 手动触发...`);
     try {
       const result = await memoryExtractor.processConversation(conversationBuffer, {
-        exesDir: ECHOES_DIR, forceExtract: !!forceExtract,
+        exesDir: ECHOES_DIR_ROOT, forceExtract: !!forceExtract,
       });
       isExtracting = false;
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(result));
       console.log(result?.has_new_info ? `[AutoMemory] ✅ v${result.version}` : `[AutoMemory] ⏭️ 无新信息`);
     } catch (err) {
       isExtracting = false;
-      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: err.message }));
     }
     return;
@@ -2183,7 +4982,7 @@ const server = http.createServer(async (req, res) => {
 
   // ---- API: 记忆提取历史 ----
   if (pathname === '/api/memory/history') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       total_messages: userMessageCount,
       extraction_count: Math.floor(userMessageCount / MEMORY_EXTRACT_INTERVAL),
@@ -2198,7 +4997,7 @@ const server = http.createServer(async (req, res) => {
   // ---- API: 清空缓冲池 ----
   if (pathname === '/api/memory/reset-buffer' && req.method === 'POST') {
     conversationBuffer = [];
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ success: true }));
     return;
   }
@@ -2207,7 +5006,7 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/messages') {
     if (req.method === 'GET') {
       const messages = loadMessages();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ messages }));
       return;
     }
@@ -2215,10 +5014,10 @@ const server = http.createServer(async (req, res) => {
       const { messages } = bodyCache;
       if (Array.isArray(messages)) {
         saveMessages(messages);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true }));
       } else {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'messages 必须是数组' }));
       }
       return;
@@ -2246,10 +5045,10 @@ const server = http.createServer(async (req, res) => {
         const buf = Buffer.from(image, 'base64');
         fs.writeFileSync(FILES.userAvatar, buf);
         console.log(`[用户头像] ✅ 已更新 (${(buf.length / 1024).toFixed(1)} KB)`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true, size: buf.length }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -2259,7 +5058,7 @@ const server = http.createServer(async (req, res) => {
   // ---- API: 对话状态 ----
   if (pathname === '/api/conversation-state') {
     if (req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         state: conversationState,
         pausedAt: conversationPausedAt,
@@ -2276,7 +5075,7 @@ const server = http.createServer(async (req, res) => {
         if (state === 'paused') conversationPausedAt = Date.now();
         console.log(`[对话状态] 手动 → ${state}`);
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ success: true, conversationState }));
       return;
     }
@@ -2288,17 +5087,17 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/import/progress') {
     const taskId = url.searchParams.get('task');
     if (!taskId) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: '缺少 task 参数' }));
       return;
     }
     const task = importTasks.get(taskId);
     if (!task) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: '任务不存在或已过期' }));
       return;
     }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(task));
     return;
   }
@@ -2324,14 +5123,14 @@ const server = http.createServer(async (req, res) => {
     }
     // winding_down 状态不发送
 
-    // 深夜降低概率
+    // 深夜不主动打扰。主动消息如果和睡眠状态冲突，会显得像幻觉。
     const hour = new Date().getHours();
     if (hour >= 0 && hour < 7) {
-      shouldSend = shouldSend && Math.random() < 0.3;
+      shouldSend = false;
     }
 
     if (!shouldSend) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ message: null, conversationState }));
       return;
     }
@@ -2358,7 +5157,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     console.log(`[主动消息] 💌 "${msg}" (状态: ${conversationState})`);
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ message: msg, conversationState }));
     return;
   }
@@ -2369,12 +5168,18 @@ const server = http.createServer(async (req, res) => {
   const pathParts = pathname.split('/').filter(Boolean);
   if (pathParts[0] === 'api' && pathParts[1] === 'characters') {
     const slug = pathParts[2];
+    // 安全检查：slug 不能包含路径遍历字符
+    if (slug && !/^[a-zA-Z0-9_-]+$/.test(slug)) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: '无效的角色标识' }));
+      return;
+    }
     const action = pathParts[3];
     const subaction = pathParts[4];
 
     // GET /api/characters - 列出所有角色
     if (!slug && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ characters: listCharacters() }));
       return;
     }
@@ -2387,7 +5192,7 @@ const server = http.createServer(async (req, res) => {
         const newSlug = 'char-' + Date.now().toString(36);
         const charDir = path.join(ECHOES_DIR_ROOT, newSlug);
         if (fs.existsSync(charDir)) {
-          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: '角色已存在' }));
           return;
         }
@@ -2402,18 +5207,114 @@ const server = http.createServer(async (req, res) => {
         fs.writeFileSync(path.join(charDir, 'persona.md'), (bodyCache.persona || ''), 'utf-8');
         fs.writeFileSync(path.join(charDir, 'memories.md'), (bodyCache.memories || ''), 'utf-8');
         console.log(`[角色] ✅ 创建: ${name} (${newSlug})`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true, slug: newSlug }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
     }
 
+    // DELETE /api/characters/:slug — 删除角色
+    if (slug && req.method === 'DELETE') {
+      const charDir = path.join(ECHOES_DIR_ROOT, slug);
+      if (!fs.existsSync(charDir)) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: '角色不存在' }));
+        return;
+      }
+      try {
+        const { execSync } = require('child_process');
+        if (process.platform === 'win32') {
+          execSync(`rmdir /s /q "${charDir}"`, { encoding: 'utf-8', timeout: 10000 });
+        } else {
+          fs.rmSync(charDir, { recursive: true, force: true });
+        }
+        // 清理角色会话状态
+        deleteCharState(slug);
+        console.log(`[角色] 🗑️ 已删除: ${slug}`);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ success: true, deleted: slug }));
+      } catch (e) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: '删除失败: ' + e.message }));
+      }
+      return;
+    }
+
     if (!slug || !getCharacterDir(slug)) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: '角色不存在' }));
+      return;
+    }
+
+    // GET/POST /api/characters/:slug/settings
+    if (action === 'settings' && !subaction) {
+      const meta = readCharacterMeta(slug);
+      if (req.method === 'GET') {
+        const voiceModelDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model');
+        const stickerDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'stickers');
+        const voiceReady = fs.existsSync(path.join(voiceModelDir, 'reference.wav'));
+        const stickerCount = fs.existsSync(stickerDir)
+          ? fs.readdirSync(stickerDir).filter(f => /\.(png|jpg|jpeg|gif|webp)$/i.test(f)).length
+          : 0;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          name: meta.name || slug,
+          slug,
+          description: meta.description || meta.impression || '',
+          profile: meta.profile || {},
+          tags: meta.tags || {},
+          social_profiles: meta.social_profiles || {},
+          ui_settings: {
+            voiceMessageMode: 'random',
+            proactiveChat: true,
+            innerThought: false,
+            stickers: true,
+            replyMode: 'schedule',
+            stylePreset: 'gentle',
+            customStyle: '',
+            ...(meta.ui_settings || {}),
+          },
+          voice: { ready: voiceReady, sampleCount: meta.voice_sample_count || 0 },
+          stickers: { count: stickerCount },
+          version: meta.version || 'v1',
+          updated_at: meta.updated_at || null,
+        }));
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const next = bodyCache || {};
+          if (typeof next.name === 'string' && next.name.trim()) meta.name = next.name.trim().slice(0, 24);
+          if (typeof next.description === 'string') meta.description = next.description.trim().slice(0, 120);
+          if (next.profile && typeof next.profile === 'object') {
+            meta.profile = { ...(meta.profile || {}) };
+            ['gender', 'occupation', 'mbti', 'duration'].forEach(key => {
+              if (typeof next.profile[key] === 'string') meta.profile[key] = next.profile[key].trim().slice(0, 40);
+            });
+          }
+          if (next.ui_settings && typeof next.ui_settings === 'object') {
+            meta.ui_settings = { ...(meta.ui_settings || {}) };
+            ['voiceMessageMode', 'replyMode', 'stylePreset', 'customStyle'].forEach(key => {
+              if (typeof next.ui_settings[key] === 'string') meta.ui_settings[key] = next.ui_settings[key].slice(0, key === 'customStyle' ? 800 : 40);
+            });
+            ['proactiveChat', 'innerThought', 'stickers'].forEach(key => {
+              if (typeof next.ui_settings[key] === 'boolean') meta.ui_settings[key] = next.ui_settings[key];
+            });
+          }
+          meta.updated_at = new Date().toISOString();
+          writeCharacterMeta(slug, meta);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ success: true, settings: meta.ui_settings || {}, updated_at: meta.updated_at }));
+        } catch (e) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: e.message }));
+        }
+        return;
+      }
+      res.writeHead(405); res.end();
       return;
     }
 
@@ -2422,7 +5323,7 @@ const server = http.createServer(async (req, res) => {
       const avatarPath = path.join(ECHOES_DIR_ROOT, slug, 'avatar.jpg');
       const data = readFile(avatarPath);
       if (data) {
-        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=3600' });
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
         res.end(data);
       } else {
         res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
@@ -2440,12 +5341,21 @@ const server = http.createServer(async (req, res) => {
     // GET /api/characters/:slug/memory
     if (action === 'memory' && !subaction) {
       const info = buildCharacterSystemPrompt(slug);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const memoriesText = readCharacterText(slug, 'memories.md');
+      const memoryHighlights = extractMemoryHighlights(memoriesText, 12);
+      const memoryPath = path.join(ECHOES_DIR_ROOT, slug, 'memories.md');
+      let memoryUpdatedAt = null;
+      try {
+        if (fs.existsSync(memoryPath)) memoryUpdatedAt = fs.statSync(memoryPath).mtime.toISOString();
+      } catch (e) {}
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
-        version: info.version, updated_at: info.updated_at,
+        version: info.version, updated_at: info.updated_at, memory_updated_at: memoryUpdatedAt,
         knowledge_count: info.knowledge_count,
         persona_length: readCharacterText(slug, 'persona.md').length,
-        memories_length: readCharacterText(slug, 'memories.md').length,
+        memories_length: memoriesText.length,
+        memory_highlights: memoryHighlights,
+        memory_groups: buildMemoryGroups(memoryHighlights),
         life: info.life_status, time: buildTimeContext(), weather: weatherCache,
       }));
       return;
@@ -2454,8 +5364,22 @@ const server = http.createServer(async (req, res) => {
     // GET /api/characters/:slug/life
     if (action === 'life' && !subaction) {
       const info = buildCharacterSystemPrompt(slug);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ formatted: info.life_status, time: buildTimeContext(), weather: weatherCache }));
+      return;
+    }
+
+    // POST /api/characters/:slug/messages/append — 带 ID 的原子追加与去重
+    if (action === 'messages' && subaction === 'append' && req.method === 'POST') {
+      const messages = Array.isArray(bodyCache.messages) ? bodyCache.messages : [];
+      if (!messages.length) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'messages 必须是非空数组' }));
+        return;
+      }
+      const result = characterMemoryRepository.appendMessages(slug, messages);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ success: true, ...result }));
       return;
     }
 
@@ -2470,7 +5394,7 @@ const server = http.createServer(async (req, res) => {
         if (limit > 0) {
           messages = all.slice(Math.max(0, total - offset - limit), total - offset);
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ messages, total, hasMore: limit > 0 && (offset + limit) < total }));
         return;
       }
@@ -2478,10 +5402,10 @@ const server = http.createServer(async (req, res) => {
         const { messages } = bodyCache;
         if (Array.isArray(messages)) {
           saveCharacterMessages(slug, messages);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ success: true }));
         } else {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: 'messages 必须是数组' }));
         }
         return;
@@ -2490,11 +5414,45 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // POST /api/characters/:slug/chat/delivery-ack — 只提交实际送达的回复
+    if (action === 'chat' && subaction === 'delivery-ack' && req.method === 'POST') {
+      const state = getCharState(slug);
+      const userMessages = Array.isArray(bodyCache.userMessages) ? bodyCache.userMessages : [];
+      const assistantMessage = bodyCache.assistantMessage;
+      let acceptedUserCount = 0;
+      for (const message of userMessages) {
+        const id = String(message?.id || '');
+        if (id && state.deliveredMessageIds.has(id)) continue;
+        const content = String(message?.content || '').trim();
+        if (content) {
+          state.conversationBuffer.push({ role: 'user', content });
+          acceptedUserCount += 1;
+          if (id) state.deliveredMessageIds.add(id);
+        }
+      }
+      const assistantId = String(assistantMessage?.id || '');
+      if (assistantMessage?.content && (!assistantId || !state.deliveredMessageIds.has(assistantId))) {
+        state.conversationBuffer.push({ role: 'assistant', content: String(assistantMessage.content) });
+        if (assistantId) state.deliveredMessageIds.add(assistantId);
+      }
+      state.userMessageCount += acceptedUserCount;
+      if (acceptedUserCount > 0) scheduleCharacterMemoryExtraction(slug, state);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ success: true, bufferSize: state.conversationBuffer.length }));
+      return;
+    }
+
     // POST /api/characters/:slug/chat
-    if (action === 'chat' && req.method === 'POST') {
+    if (action === 'chat' && !subaction && req.method === 'POST') {
       try {
-        const { message, history } = bodyCache;
-        const info = buildCharacterSystemPrompt(slug, { refreshMicro: true });
+        const {
+          message,
+          history,
+          replyMode,
+          inputRevision,
+          sourceMessageIds,
+          deferDeliveryCommit,
+        } = bodyCache;
         const userMsg = message || '';
 
         // 1. 位置检测
@@ -2525,7 +5483,10 @@ const server = http.createServer(async (req, res) => {
         }
 
         // 3. 情绪更新
-        applyChatEmotion(slug, userMsg);
+        updateEmotion(slug, userMsg);
+        const info = buildCharacterSystemPrompt(slug, { refreshMicro: true, userMessage: userMsg, history });
+        const updatedSt = getEmotionState(slug);
+        wsBroadcast(slug, { type: 'mood', mood: updatedSt.current, intensity: updatedSt.intensity, warmth: updatedSt.warmth });
         // 主动消息刹车清零
         onUserReplied(slug);
 
@@ -2534,15 +5495,62 @@ const server = http.createServer(async (req, res) => {
         const schedule = getScheduleStatus(slug);
         const mood = getDominantMood(slug);
         const isDryMsg = /^[嗯哦好行对可]\.?$|^ok\.?$/i.test(userMsg.trim());
+        const directEngagement = /在吗|在不在|干嘛|做什么|你呢|听得到|听到|宝宝|想你|陪我|说话|醒醒|起来/.test(userMsg.trim());
         let skipChance = isDryMsg ? 0.1 : 0;
         if (mood === 'angry') skipChance += 0.15;
         if (schedule.status === 'sleeping' && !justWoke) skipChance += 0.85;
         if (schedule.status === 'nap' && !justWoke) skipChance += 0.5;
         if (justWoke) skipChance = 0; // 唤醒了一定回
+        if (directEngagement || replyMode === 'instant') skipChance = 0; // 秒回模式或明确找她时不走已读不回
         const shouldSkip = Math.random() < skipChance;
 
         let reply = null;
+        let rawLlmReply = null;
+        let memoryAnswerLocked = false;
+        let usedMainGraph = false;
+        let mainGraphResult = null;
+        const chatRequestId = `${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        let fingerprintReasons = [];
         if (!shouldSkip) {
+          if (replyRuntime && REPLY_GRAPH_MODE === 'main') {
+            try {
+              mainGraphResult = await runMainReplyGraph({
+                requestId: chatRequestId,
+                slug,
+                source: 'text',
+                userMessage: userMsg,
+                history: Array.isArray(history) ? history : [],
+                emotion: updatedSt,
+              });
+              if (mainGraphResult) {
+                rawLlmReply = mainGraphResult.initialDraftReply;
+                memoryAnswerLocked = mainGraphResult.dialogueAct === 'recall'
+                  && mainGraphResult.retrievedMemories.length > 0;
+                fingerprintReasons = mainGraphResult.validation?.issues || [];
+                usedMainGraph = true;
+                reply = mainGraphResult.finalReply || createQualityGateFallback({
+                  dialogueAct: mainGraphResult.dialogueAct,
+                  userMessage: userMsg,
+                  recentReplies: (loadStyleRuntime(slug).recent_exact_replies || []).slice(-8),
+                  candidate: mainGraphResult.draftReply || mainGraphResult.initialDraftReply,
+                  issues: fingerprintReasons,
+                });
+                if (!mainGraphResult.finalReply) {
+                  appendChatTrace({
+                    requestId: chatRequestId,
+                    slug,
+                    stage: 'quality_gate_fallback',
+                    graphVersion: REPLY_GRAPH_VERSION,
+                    issues: fingerprintReasons,
+                    reply,
+                  });
+                }
+              }
+            } catch (error) {
+              console.warn(`[回复图][${slug}] 文字流程失败，回退旧流程:`, error.message);
+            }
+          }
+          if (!usedMainGraph && !reply) {
           // 5. 构建消息并调用 AI
           const messages = [{ role: 'system', content: info.system }];
           if (history && Array.isArray(history)) {
@@ -2552,7 +5560,20 @@ const server = http.createServer(async (req, res) => {
           }
           messages.push({ role: 'user', content: userMsg });
 
+          const llmStartedAt = Date.now();
           reply = await callDeepSeekAPI(messages);
+          rawLlmReply = reply;
+          appendChatTrace({
+            requestId: chatRequestId,
+            slug,
+            stage: 'raw_llm',
+            provider: LLM_PROVIDER,
+            model: LLM_PROVIDER === 'deepseek' ? 'deepseek-chat' : LLM_PROVIDER,
+            latencyMs: Date.now() - llmStartedAt,
+            user: userMsg,
+            reply,
+          });
+          reply = sanitizeStrictGroundingReply(slug, reply, userMsg, history);
 
           // 6. 教她回复优先
           if (teaching) {
@@ -2564,6 +5585,46 @@ const server = http.createServer(async (req, res) => {
               reply = rejects[Math.floor(Math.random() * rejects.length)];
             }
           }
+          const memoryGuard = enforceMemoryEvidenceReply(slug, userMsg, reply);
+          reply = memoryGuard.reply;
+          memoryAnswerLocked = memoryGuard.locked;
+
+          const fingerprintCheck = evaluateLanguageFingerprintReply(slug, userMsg, mood, reply, {
+            memoryLocked: memoryAnswerLocked || Boolean(teaching),
+          });
+          if (!fingerprintCheck.pass) {
+            fingerprintReasons = fingerprintCheck.reasons;
+            const target = fingerprintCheck.target || [4, 14];
+            const rewritten = await callDeepSeekAPI([
+              { role: 'system', content: info.system },
+              { role: 'user', content: userMsg },
+              { role: 'assistant', content: reply },
+              {
+                role: 'user',
+                content: `保留原意，按瓜包语言指纹重写成${target[0]}到${target[1]}字的自然微信消息。处理这些问题：${fingerprintCheck.reasons.join('、')}。只输出重写后的消息。`,
+              },
+            ], 0.55, 120);
+            if (rewritten) {
+              reply = sanitizeStrictGroundingReply(slug, rewritten, userMsg, history);
+              reply = enforceMemoryEvidenceReply(slug, userMsg, reply).reply;
+            }
+          }
+          reply = semanticFallbackReply(slug, userMsg, reply, history);
+          }
+        }
+
+        // 6.5 处理待回复队列（不为睡觉/午睡时自动补回）
+        let pendingReplies = null;
+        if (schedule.status !== 'sleeping' && schedule.status !== 'nap') {
+          pendingReplies = await processPendingQueue(slug);
+        }
+
+        // 6.6 睡觉/午睡时跳过 → 存到待回复队列
+        if (shouldSkip && (schedule.status === 'sleeping' || schedule.status === 'nap')) {
+          const queue = loadPendingQueue(slug);
+          queue.push({ content: userMsg, sentAt: new Date().toLocaleString('zh-CN'), timestamp: Date.now() });
+          savePendingQueue(slug, queue);
+          console.log(`[待回][${slug}] 📥 已排队 (${schedule.status}): ${userMsg.slice(0,30)}...`);
         }
 
         // 7. 状态管理
@@ -2590,7 +5651,7 @@ const server = http.createServer(async (req, res) => {
 
         // 9. 连发检测（AI 输出的多条消息用两个换行分隔）
         let burstMessages = null;
-        if (reply && reply.includes('\n\n') && reply.split('\n\n').length <= 3) {
+        if (reply && reply.includes('\n\n')) {
           const parts = reply.split('\n\n').filter(p => p.trim());
           if (parts.length > 1) {
             burstMessages = parts;
@@ -2599,11 +5660,13 @@ const server = http.createServer(async (req, res) => {
         }
 
         // 10. 真人感：打字中然后没发（5%）
-        const ghostType = reply && !shouldSkip && Math.random() < 0.05;
+        const ghostChance = slug === 'guabao' ? 0 : 0.05;
+        const ghostType = reply && !shouldSkip && !memoryAnswerLocked && Math.random() < ghostChance;
 
         // 11. 真人感：打错字（3%）
         let hasTypo = false;
-        if (reply && !shouldSkip && Math.random() < 0.03) {
+        const typoChance = slug === 'guabao' ? 0.003 : 0.03;
+        if (reply && !shouldSkip && !memoryAnswerLocked && Math.random() < typoChance) {
           const typoMap = [
             ['好滴吧', '好滴爸'], ['知道了', '知道啦'], ['哈哈', '哈哈哈'],
             ['可以', '何以'], ['你在干嘛', '你在干吗'], ['嗯嗯', '嗯嗯呢'],
@@ -2618,7 +5681,8 @@ const server = http.createServer(async (req, res) => {
         }
 
         // 12. 撤回判定
-        const shouldRecall = reply && !shouldSkip && Math.random() < 0.08;
+        const recallChance = slug === 'guabao' ? 0 : 0.08;
+        const shouldRecall = reply && !shouldSkip && !memoryAnswerLocked && Math.random() < recallChance;
         let recallText = null;
         if (shouldRecall) {
           recallText = reply;
@@ -2645,10 +5709,63 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (reply && !usedMainGraph) reply = applyCharacterChatRhythm(slug, userMsg, mood, reply, { memoryLocked: memoryAnswerLocked });
+        if (reply && !usedMainGraph && !memoryAnswerLocked) reply = enforceCasualRelationshipVariety(slug, userMsg, reply);
+        if (reply && !usedMainGraph && !memoryAnswerLocked) {
+          const finalFingerprintCheck = evaluateLanguageFingerprintReply(slug, userMsg, mood, reply, { memoryLocked: false });
+          if (!finalFingerprintCheck.pass) {
+            fingerprintReasons = [...new Set([...fingerprintReasons, ...finalFingerprintCheck.reasons])];
+            reply = semanticFallbackReply(slug, userMsg, reply, history);
+          }
+        }
+        if (followupMessages) followupMessages = followupMessages.map(normalizeNaturalChatPunctuation);
+
+        const replyPlan = createReplyPlan({
+          reply,
+          burstMessages: followupMessages,
+          mood,
+        });
+        if (replyPlan.bubbles.length) {
+          reply = replyPlan.bubbles[0].text;
+          followupMessages = replyPlan.bubbles.slice(1).map(item => item.text);
+        }
+
+        if (reply) updateLanguageStyleRuntime(slug, [reply, ...(followupMessages || [])].join('\n\n'));
+
+        appendChatTrace({
+          requestId: chatRequestId,
+          slug,
+          stage: 'final',
+          provider: LLM_PROVIDER,
+          model: LLM_PROVIDER === 'deepseek' ? 'deepseek-chat' : LLM_PROVIDER,
+          user: userMsg,
+          reply: reply || null,
+          skipped: shouldSkip,
+          rewrittenFor: fingerprintReasons,
+          memoryLocked: memoryAnswerLocked,
+          replyPath: usedMainGraph ? 'reply_graph' : 'legacy',
+        });
+        if (reply && !shouldSkip && !usedMainGraph) {
+          queueShadowComparison({
+            requestId: chatRequestId,
+            slug,
+            source: 'text',
+            userMessage: userMsg,
+            history: Array.isArray(history) ? history : [],
+            emotion: updatedSt,
+            rawReply: rawLlmReply,
+            legacyReply: [reply, ...(followupMessages || [])].join('\n\n'),
+          });
+        }
+
+        const pendingQueue = loadPendingQueue(slug);
+
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
           reply: reply || null,
           skipped: shouldSkip,
+          pendingQueueSize: pendingQueue.length,
+          pendingReplies: pendingReplies?.length > 0 ? pendingReplies.map(r => r.content) : undefined,
           memory_version: info.version,
           conversationState: state.conversationState,
           time: buildTimeContext(),
@@ -2657,6 +5774,14 @@ const server = http.createServer(async (req, res) => {
           schedule: schedule.status,
           delay,
           burstMessages: followupMessages,
+          replyPlan: replyPlan.bubbles,
+          inputRevision: Number.isFinite(Number(inputRevision)) ? Number(inputRevision) : null,
+          sourceMessageIds: Array.isArray(sourceMessageIds) ? sourceMessageIds.map(String) : [],
+          flow: {
+            candidateCount: replyPlan.candidateCount || 0,
+            circuitBreaker: replyPlan.circuitBreaker,
+            mood: replyPlan.mood,
+          },
           recall: shouldRecall ? { original: recallText } : null,
           teach: teachResult,
           ghostType: ghostType || undefined,
@@ -2664,27 +5789,16 @@ const server = http.createServer(async (req, res) => {
         }));
 
         // 后台记忆提取
-        if (reply) {
+        if (reply && !deferDeliveryCommit) {
           state.conversationBuffer.push({ role: 'user', content: userMsg });
-          state.conversationBuffer.push({ role: 'assistant', content: reply });
+          state.conversationBuffer.push({ role: 'assistant', content: [reply, ...(followupMessages || [])].join('\n\n') });
         }
-        state.userMessageCount++;
-        if (state.userMessageCount % MEMORY_EXTRACT_INTERVAL === 0 && !state.isExtracting) {
-          state.isExtracting = true;
-          memoryExtractor.processConversation(state.conversationBuffer, {
-            exesDir: path.join(ECHOES_DIR_ROOT, slug), forceExtract: false,
-          }).then(r => {
-            state.isExtracting = false;
-            r?.has_new_info
-              ? console.log(`[记忆][${slug}] ✅ v${r.version}`)
-              : console.log(`[记忆][${slug}] ⏭️ 无需更新`);
-          }).catch(err => {
-            state.isExtracting = false;
-            console.error(`[记忆][${slug}] ❌`, err.message);
-          });
+        if (!deferDeliveryCommit) {
+          state.userMessageCount++;
+          scheduleCharacterMemoryExtraction(slug, state);
         }
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -2704,9 +5818,34 @@ const server = http.createServer(async (req, res) => {
 
       // 刹车检查
       if (!canSendProactive(slug)) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ message: null, reason: 'brake', conversationState: state.conversationState }));
         return;
+      }
+
+      const eventPolicy = readCharacterMeta(slug).event_policy || {};
+      if (eventPolicy.mode === 'grounded_low_frequency') {
+        const minimumSilenceMinutes = Number(eventPolicy.proactive_minimum_silence_hours || 8) * 60;
+        if (minutesSinceLast < minimumSilenceMinutes) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ message: null, reason: 'minimum_silence', conversationState: state.conversationState }));
+          return;
+        }
+        const counter = loadProactiveCounter(slug);
+        const checkIntervalMs = Number(eventPolicy.proactive_check_interval_hours || 6) * 60 * 60 * 1000;
+        if (counter.lastAttemptAt && now - Number(counter.lastAttemptAt) < checkIntervalMs) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ message: null, reason: 'check_interval', conversationState: state.conversationState }));
+          return;
+        }
+        counter.lastAttemptAt = now;
+        saveProactiveCounter(slug);
+        const attemptChance = clamp(Number(eventPolicy.proactive_trigger_chance_per_check ?? 0.22), 0, 1);
+        if (Math.random() >= attemptChance) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ message: null, reason: 'low_frequency_gate', conversationState: state.conversationState }));
+          return;
+        }
       }
 
       // 有理由才发（不是纯概率），加权判断
@@ -2724,7 +5863,7 @@ const server = http.createServer(async (req, res) => {
 
       const shouldSend = triggerScore >= 20 && Math.random() * 100 < triggerScore;
       if (!shouldSend) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ message: null, score: triggerScore, conversationState: state.conversationState }));
         return;
       }
@@ -2732,7 +5871,7 @@ const server = http.createServer(async (req, res) => {
       // 根据触发原因影响生成
       let msg = null;
       try { msg = await generateProactiveMessage(slug); } catch (e) {}
-      if (!msg || msg.length < 2) msg = getFallbackProactiveMessage();
+      if (!msg || msg.length < 2) msg = getFallbackProactiveMessage(slug);
 
       const proactiveMsg = { role: 'assistant', content: msg, timestamp: now, proactive: true };
       messages.push(proactiveMsg);
@@ -2741,8 +5880,8 @@ const server = http.createServer(async (req, res) => {
 
       if (state.conversationState === 'paused') state.conversationState = 'active';
 
-      console.log(`[主动][${slug}] 💌 "${msg}" (prob=${(probability*100).toFixed(0)}%)`);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      console.log(`[主动][${slug}] 💌 "${msg}" (score=${triggerScore})`);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ message: msg, conversationState: state.conversationState }));
       return;
     }
@@ -2753,7 +5892,7 @@ const server = http.createServer(async (req, res) => {
       const emotion = getEmotion(slug);
       const mood = getDominantMood(slug);
       const location = getLocation(slug);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         status: schedule.text,
         statusKey: schedule.status,
@@ -2768,107 +5907,664 @@ const server = http.createServer(async (req, res) => {
     if (action === 'voice' && subaction === 'check' && req.method === 'GET') {
       const voiceDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model');
       const hasModel = fs.existsSync(path.join(voiceDir, 'reference.wav'));
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ hasVoiceModel: hasModel }));
       return;
     }
 
-    // POST /api/characters/:slug/voice/train
+    // POST /api/characters/:slug/voice/train — 支持多段音频+文字
     if (action === 'voice' && subaction === 'train' && req.method === 'POST') {
       try {
-        const { audio } = bodyCache; // base64 audio
-        if (!audio) throw new Error('缺少 audio 字段');
+        const { audio, audios, refTexts } = bodyCache; // audio: 旧版单段; audios[]: 新版多段; refTexts: 对应的文字
         const voiceDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model');
-        if (!fs.existsSync(voiceDir)) fs.mkdirSync(voiceDir, { recursive: true });
-        const audioPath = path.join(voiceDir, 'reference.wav');
-        fs.writeFileSync(audioPath, Buffer.from(audio, 'base64'));
+        const samplesDir = path.join(voiceDir, 'samples');
+        if (!fs.existsSync(samplesDir)) fs.mkdirSync(samplesDir, { recursive: true });
 
-        const { execFile } = require('child_process');
-        execFile(PYTHON_TTS, [
-          path.join(__dirname, '..', '.claude/skills/echo', 'tools', 'voice_clone.py'),
-          'train', slug, audioPath,
-        ], { timeout: 300000 }, (err, stdout) => {
-          if (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err.message }));
-            return;
-          }
-          const ok = stdout.includes('TRAIN_OK');
-          console.log(`[语音训练][${slug}] ${ok ? '✅' : '❌'} ${stdout.trim()}`);
-          res.writeHead(ok ? 200 : 500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: ok, output: stdout.trim() }));
+        // 收集所有音频
+        const audioList = audios || (audio ? [audio] : []);
+        if (audioList.length === 0) throw new Error('缺少 audio 或 audios 字段');
+
+        // 保存所有音频文件
+        const savedPaths = [];
+        for (let i = 0; i < audioList.length; i++) {
+          const buf = Buffer.from(audioList[i], 'base64');
+          const ext = buf[0] === 0x49 && buf[1] === 0x44 ? '.mp3' : '.wav';
+          const fname = `sample_${Date.now()}_${i}${ext}`;
+          const fpath = path.join(samplesDir, fname);
+          fs.writeFileSync(fpath, buf);
+          savedPaths.push(fpath);
+        }
+
+        // 同时更新 reference.wav（用第一段）
+        if (savedPaths.length > 0) {
+          fs.copyFileSync(savedPaths[0], path.join(voiceDir, 'reference.wav'));
+        }
+
+        // 构建 CLI 参数
+        const cliArgs = [
+          resolveToolPath('tools/voice_clone.py'),
+          'train', slug, ...savedPaths,
+        ];
+        if (refTexts && refTexts.length > 0) {
+          const textStr = refTexts.filter(Boolean).map(t => t.trim()).join('|');
+          if (textStr) cliArgs.push('--ref-text', textStr);
+        }
+
+        // 用 spawn 流式读取训练进度
+        const { spawn } = require('child_process');
+        const child = spawn(PYTHON_TTS, cliArgs, { timeout: 300000, env: PYTHON_ENV });
+        let stdout = '', progress = 5;
+        child.stdout.on('data', (d) => {
+          const chunk = d.toString();
+          stdout += chunk;
+          // 提取进度
+          const pm = chunk.match(/TRAIN_PROGRESS\s+(\d+)/);
+          if (pm) progress = parseInt(pm[1]);
+        });
+        child.on('close', (code) => {
+          const ok = code === 0 && stdout.includes('TRAIN_OK');
+          console.log(`[语音训练][${slug}] ${ok ? '✅' : '❌'} ${audioList.length}段音频 (code:${code})`);
+          res.writeHead(ok ? 200 : 500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ success: ok, audioCount: savedPaths.length, output: stdout.trim(), hasEmbedding: stdout.includes('声纹已提取') }));
+        });
+        child.on('error', (err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err.message }));
         });
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
+      return;
+    }
+
+    // GET /api/characters/:slug/voice/sample-audio/:filename — 试听训练样本
+    if (action === 'voice' && subaction === 'sample-audio' && req.method === 'GET') {
+      const parts = pathname.split('/');
+      const fname = parts[parts.length - 1];
+      if (!/^[\w.-]+$/.test(fname)) { res.writeHead(400); res.end(); return; }
+      const fpath = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model', 'samples', fname);
+      if (fs.existsSync(fpath)) {
+        const data = fs.readFileSync(fpath);
+        const ext = path.extname(fname).toLowerCase();
+        const mime = ext === '.mp3' ? 'audio/mpeg' : 'audio/wav';
+        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': data.length, 'Cache-Control': 'max-age=3600' });
+        res.end(data);
+      } else { res.writeHead(404); res.end(); }
+      return;
+    }
+
+    // GET /api/characters/:slug/voice/samples — 列出训练样本（含质量评分）
+    if (action === 'voice' && subaction === 'samples' && req.method === 'GET') {
+      const samplesDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model', 'samples');
+      const meta = JSON.parse(readText(path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model', 'meta.json')) || '{}');
+      const scores = meta.scores || [];
+      const scoreMap = {};
+      for (const s of scores) { scoreMap[s.file] = s; }
+      const files = [];
+      if (fs.existsSync(samplesDir)) {
+        const list = fs.readdirSync(samplesDir);
+        for (const f of list) {
+          const fp = path.join(samplesDir, f);
+          const sq = scoreMap[f] || {};
+          files.push({
+            name: f, size: fs.statSync(fp).size, time: fs.statSync(fp).mtimeMs,
+            grade: sq.grade || '?', duration: sq.duration || 0, snr: sq.snr_db || 0, label: sq.label || '',
+          });
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        slug, count: files.length, files,
+        refText: meta.ref_text || '',
+        hasEmbedding: meta.has_embedding || false,
+        trainedAt: meta.trained_at || '',
+        hasModel: files.length > 0,
+      }));
+      return;
+    }
+
+    // POST /api/characters/:slug/voice/delete-sample
+    if (action === 'voice' && subaction === 'delete-sample' && req.method === 'POST') {
+      const { filename } = bodyCache;
+      if (!filename) { res.writeHead(400); res.end(JSON.stringify({ error: 'missing filename' })); return; }
+      const filepath = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model', 'samples', filename);
+      if (fs.existsSync(filepath)) {
+        fs.unlinkSync(filepath);
+        // 更新 meta
+        const voiceDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model');
+        const samplesDir = path.join(voiceDir, 'samples');
+        const remaining = fs.existsSync(samplesDir) ? fs.readdirSync(samplesDir) : [];
+        const metaPath = path.join(voiceDir, 'meta.json');
+        const meta = JSON.parse(readText(metaPath) || '{}');
+        meta.audio_count = remaining.length;
+        meta.samples = remaining;
+        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+        if (remaining.length > 0) {
+          fs.copyFileSync(path.join(samplesDir, remaining[0]), path.join(voiceDir, 'reference.wav'));
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ success: true, remaining: remaining.length }));
+      } else {
+        res.writeHead(404); res.end(JSON.stringify({ error: 'file not found' }));
+      }
+      return;
+    }
+
+    // POST /api/characters/:slug/voice/batch-delete — 批量删除
+    if (action === 'voice' && subaction === 'batch-delete' && req.method === 'POST') {
+      const { filenames } = bodyCache;
+      if (!filenames || !Array.isArray(filenames)) { res.writeHead(400); res.end(JSON.stringify({ error: 'missing filenames array' })); return; }
+      const samplesDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model', 'samples');
+      let deleted = 0;
+      for (const fn of filenames) {
+        const fp = path.join(samplesDir, fn);
+        if (fs.existsSync(fp)) { fs.unlinkSync(fp); deleted++; }
+      }
+      const voiceDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_model');
+      const remaining = fs.existsSync(samplesDir) ? fs.readdirSync(samplesDir) : [];
+      const metaPath = path.join(voiceDir, 'meta.json');
+      const meta = JSON.parse(readText(metaPath) || '{}');
+      meta.audio_count = remaining.length;
+      meta.samples = remaining;
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+      if (remaining.length > 0) {
+        fs.copyFileSync(path.join(samplesDir, remaining[0]), path.join(voiceDir, 'reference.wav'));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ success: true, deleted, remaining: remaining.length }));
+      return;
+    }
+
+    // POST /api/characters/:slug/voice-msg — 保存语音消息音频
+    if (action === 'voice-msg' && !subaction && req.method === 'POST') {
+      try {
+        const { audio, mimeType } = bodyCache;
+        if (!audio) throw new Error('missing audio');
+        const voiceMsgDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_msgs');
+        if (!fs.existsSync(voiceMsgDir)) fs.mkdirSync(voiceMsgDir, { recursive: true });
+        const fname = `v_${Date.now()}.${getAudioFileExtension(mimeType)}`;
+        fs.writeFileSync(path.join(voiceMsgDir, fname), Buffer.from(audio, 'base64'));
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ filename: fname, mimeType: getAudioContentType(fname) }));
+      } catch(e) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+      return;
+    }
+
+    // GET /api/characters/:slug/voice-msg/:filename — 读取语音消息音频
+    if (action === 'voice-msg' && subaction && req.method === 'GET') {
+      if (!/^[\w.-]+$/.test(subaction)) { res.writeHead(400); res.end(); return; }
+      const fpath = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_msgs', subaction);
+      if (fs.existsSync(fpath)) {
+        const data = fs.readFileSync(fpath);
+        res.writeHead(200, { 'Content-Type': getAudioContentType(subaction), 'Content-Length': data.length, 'Cache-Control': 'max-age=31536000' });
+        res.end(data);
+      } else { res.writeHead(404); res.end(); }
+      return;
+    }
+
+    if (action === 'voice-cache' && subaction === 'manifest' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        phrases: getVoiceCacheManifest(slug),
+        strictOriginalVoice: true,
+      }));
+      return;
+    }
+
+    // GET /api/characters/:slug/voice-input/:filename — 读取用户本轮原始录音，方便调试 ASR/VAD
+    if (action === 'voice-input' && subaction && req.method === 'GET') {
+      if (!/^[\w.-]+$/.test(subaction)) { res.writeHead(400); res.end(); return; }
+      const fpath = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_inputs', subaction);
+      if (fs.existsSync(fpath)) {
+        const data = fs.readFileSync(fpath);
+        res.writeHead(200, { 'Content-Type': getAudioContentType(subaction), 'Content-Length': data.length, 'Cache-Control': 'no-cache' });
+        res.end(data);
+      } else { res.writeHead(404); res.end(); }
+      return;
+    }
+
+    // GET /api/characters/:slug/voice-inputs?limit=10 — 最近原始录音及 ASR 诊断
+    if (action === 'voice-inputs' && !subaction && req.method === 'GET') {
+      const items = listVoiceInputItems(slug, url.searchParams.get('limit') || 10);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ items }));
+      return;
+    }
+
+    // GET /api/characters/:slug/voice-inputs/analysis?limit=10 — 最近录音诊断汇总
+    if (action === 'voice-inputs' && subaction === 'analysis' && req.method === 'GET') {
+      const rawItems = listVoiceInputItems(slug, url.searchParams.get('limit') || 10);
+      const items = rawItems.map(item => ({
+        file: item.file,
+        url: item.url,
+        accepted: !!item.accepted,
+        rejectReason: item.rejectReason || null,
+        text: item.text || '',
+        bytes: item.bytes,
+        asrMs: item.asrMs,
+        noSpeechProb: item.noSpeechProb,
+        avgLogprob: item.avgLogprob,
+        clientMeta: item.clientMeta || null,
+        diagnosis: classifyVoiceInput(item),
+      }));
+      const summary = {
+        total: items.length,
+        accepted: items.filter(item => item.accepted).length,
+        rejected: items.filter(item => !item.accepted).length,
+        hasClientMeta: items.filter(item => item.clientMeta).length,
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ slug, summary, items }));
+      return;
+    }
+
+    // POST /api/characters/:slug/asr-test — 临时 ASR 单测入口，只识别，不触发聊天/TTS/记忆
+    if (action === 'asr-test' && !subaction && req.method === 'POST') {
+      try {
+        const { audio, mimeType } = bodyCache;
+        const clientMeta = bodyCache && typeof bodyCache.clientMeta === 'object' && !Array.isArray(bodyCache.clientMeta)
+          ? bodyCache.clientMeta
+          : null;
+        const diagnosticOnly = bodyCache?.diagnosticOnly === true;
+        if (!audio) throw new Error('missing audio');
+        const startedAt = Date.now();
+        const decodedAudio = decodeAudioBase64(audio);
+        const inputExt = getAudioFileExtension(mimeType || decodedAudio.mimeType || 'audio/wav');
+        const tmpPath = path.join(os.tmpdir(), `asr_test_${Date.now()}.${inputExt}`);
+        fs.writeFileSync(tmpPath, decodedAudio.buffer);
+
+        const voiceInputDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_inputs');
+        const inputAudioFile = diagnosticOnly ? null : `u_${Date.now()}.${inputExt}`;
+        const inputAudioPath = inputAudioFile ? path.join(voiceInputDir, inputAudioFile) : null;
+        if (inputAudioPath) {
+          if (!fs.existsSync(voiceInputDir)) fs.mkdirSync(voiceInputDir, { recursive: true });
+          fs.copyFileSync(tmpPath, inputAudioPath);
+        }
+        const inputAudioUrl = inputAudioFile ? `/api/characters/${slug}/voice-input/${inputAudioFile}` : null;
+
+        transcribeAudio(tmpPath, true, (err, text, asrMeta = {}) => {
+          const asrDoneAt = Date.now();
+          try { fs.unlinkSync(tmpPath); } catch (e) {}
+          text = normalizeChineseTranscript(text);
+          const noSpeechProb = Number(asrMeta.noSpeechProb || 0);
+          const avgLogprob = Number(asrMeta.avgLogprob || 0);
+          const cjkCount = (text.match(/[\u3400-\u9FFF]/g) || []).length;
+          const likelySilent = noSpeechProb > 0.92 || (noSpeechProb > 0.88 && cjkCount < 2);
+          const lowConfidence = avgLogprob < -1.65 && cjkCount < 4;
+          const rejectReason = err
+            ? 'asr_error'
+            : likelySilent
+              ? 'likely_silent'
+              : lowConfidence
+                ? 'low_confidence'
+                : !isValidChineseTranscript(text)
+                  ? 'invalid_transcript'
+                  : null;
+          const result = {
+            inputAudioFile,
+            inputAudioUrl,
+            mimeType: mimeType || decodedAudio.mimeType || null,
+            bytes: decodedAudio.buffer.length,
+            createdAt: startedAt,
+            asrMs: asrDoneAt - startedAt,
+            text,
+            noSpeechProb,
+            avgLogprob,
+            cjkCount,
+            clientMeta,
+            diagnosticOnly,
+            accepted: !rejectReason,
+            rejectReason,
+            error: err ? String(err.message || err) : undefined,
+          };
+          if (inputAudioPath) writeJsonFileSafe(inputAudioPath + '.json', result);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({
+            ...result,
+            diagnosis: classifyVoiceInput(result),
+            latency: { asrMs: asrDoneAt - startedAt, totalMs: Date.now() - startedAt },
+          }));
+        });
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+      return;
+    }
+
+    if (action === 'voice-cache' && subaction === 'file' && req.method === 'GET') {
+      const filename = pathParts[5];
+      if (!/^[\w.-]+$/.test(filename || '')) { res.writeHead(400); res.end(); return; }
+      const allowed = new Set(VOICE_CACHE_PHRASES.map(item => item.file));
+      if (!allowed.has(filename)) { res.writeHead(404); res.end(); return; }
+      const fpath = path.join(getVoiceCacheDir(slug), filename);
+      if (!fs.existsSync(fpath)) { res.writeHead(404); res.end(); return; }
+      const data = fs.readFileSync(fpath);
+      res.writeHead(200, {
+        'Content-Type': getAudioContentType(filename),
+        'Content-Length': data.length,
+        'Cache-Control': 'max-age=31536000',
+      });
+      res.end(data);
+      return;
+    }
+
+    if (action === 'voice-cache' && subaction === 'generate' && req.method === 'POST') {
+      generateVoiceCache(slug, (err, result) => {
+        if (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: err.message }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          success: result.failed.length === 0,
+          ...result,
+          phrases: getVoiceCacheManifest(slug),
+        }));
+      });
       return;
     }
 
     // POST /api/characters/:slug/voice-message
     if (action === 'voice-message' && !subaction && req.method === 'POST') {
       try {
-        const { audio } = bodyCache;
-        if (!audio) throw new Error('缺少 audio');        const tmpDir = os.tmpdir();
-        const audioPath = path.join(tmpDir, `vm_${Date.now()}.wav`);
-        fs.writeFileSync(audioPath, Buffer.from(audio, 'base64'));
+        const { audio, mimeType, history, fast, voiceMode, ttsProvider } = bodyCache;
+        const requestedVoiceProvider = String(
+          ttsProvider || (voiceMode === 'cosyvoice' ? 'cosyvoice' : CLONE_TTS_PROVIDER),
+        ).trim().toLowerCase();
+        const clientMeta = bodyCache && typeof bodyCache.clientMeta === 'object' && !Array.isArray(bodyCache.clientMeta)
+          ? bodyCache.clientMeta
+          : null;
+        if (!audio) throw new Error('missing audio');
+        const startedAt = Date.now();
+        const voiceRequestId = `${slug}-voice-${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
+        const tmpDir = os.tmpdir();
+        const decodedAudio = decodeAudioBase64(audio);
+        const inputExt = getAudioFileExtension(mimeType || decodedAudio.mimeType);
+        const audioPath = path.join(tmpDir, `vm_${Date.now()}.${inputExt}`);
+        fs.writeFileSync(audioPath, decodedAudio.buffer);
+        const voiceInputDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_inputs');
+        if (!fs.existsSync(voiceInputDir)) fs.mkdirSync(voiceInputDir, { recursive: true });
+        const inputAudioFile = `u_${Date.now()}.${inputExt}`;
+        const inputAudioPath = path.join(voiceInputDir, inputAudioFile);
+        fs.copyFileSync(audioPath, inputAudioPath);
+        const inputAudioUrl = `/api/characters/${slug}/voice-input/${inputAudioFile}`;
 
-        const { execFile } = require('child_process');
-        // 1. 转写
-        execFile(PYTHON_TTS, [
-          path.join(__dirname, '..', '.claude/skills/echo', 'tools', 'voice_clone.py'),
-          'transcribe', audioPath,
-        ], { timeout: 120000 }, (err, stdout) => {
+        transcribeAudio(audioPath, !!fast, (err, text, asrMeta = {}) => {
+          const asrDoneAt = Date.now();
           try { fs.unlinkSync(audioPath); } catch (e) {}
-          if (err || stdout.includes('TRANSCRIBE_FAIL')) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: '转写失败' }));
+          text = normalizeChineseTranscript(text);
+          const noSpeechProb = Number(asrMeta.noSpeechProb || 0);
+          const avgLogprob = Number(asrMeta.avgLogprob || 0);
+          const cjkCount = (text.match(/[\u3400-\u9FFF]/g) || []).length;
+          const likelySilent = noSpeechProb > 0.92 || (noSpeechProb > 0.88 && cjkCount < 2);
+          const lowConfidence = avgLogprob < -1.65 && cjkCount < 4;
+          const rejectReason = err
+            ? 'asr_error'
+            : likelySilent
+              ? 'likely_silent'
+              : lowConfidence
+                ? 'low_confidence'
+                : !isValidChineseTranscript(text)
+                  ? 'invalid_transcript'
+                  : null;
+          writeJsonFileSafe(inputAudioPath + '.json', {
+            inputAudioFile,
+            inputAudioUrl,
+            mimeType: mimeType || decodedAudio.mimeType || null,
+            bytes: decodedAudio.buffer.length,
+            createdAt: startedAt,
+            asrMs: asrDoneAt - startedAt,
+            text,
+            noSpeechProb,
+            avgLogprob,
+            cjkCount,
+            clientMeta,
+            accepted: !rejectReason,
+            rejectReason,
+            error: err ? String(err.message || err) : undefined,
+          });
+          if (err || likelySilent || lowConfidence || !isValidChineseTranscript(text)) {
+            const voiceRetryText = slug === 'guabao' ? '没听清，再说一遍？' : '没听清，宝宝再说一遍。';
+            const cached = readVoiceCacheAudio(slug, chooseVoiceCacheItem(slug, voiceRetryText, 'worried'));
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+              text: '',
+              reply: cached?.item?.text || voiceRetryText,
+              spokenText: cached?.item?.text || voiceRetryText,
+              replyAudio: cached?.base64 || null,
+              replyAudioUrl: cached ? `/api/characters/${slug}/voice-cache/file/${cached.file}` : null,
+              replyMimeType: cached?.mimeType || null,
+              voiceStatus: cached ? 'cache_ready' : 'text_only',
+              error: 'transcribe_failed',
+              asr: { noSpeechProb, avgLogprob, text, inputAudioFile, inputAudioUrl, clientMeta },
+              latency: { asrMs: asrDoneAt - startedAt, totalMs: Date.now() - startedAt },
+            }));
             return;
           }
-          const text = stdout.replace('TRANSCRIBE_OK ', '').trim();
-          if (!text) {            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ text: '', reply: '没听清宝宝再说一遍[委屈]', replyAudio: null }));
-            return;
-          }
-          // 2. 调 AI 对话（同步，不用等延迟）
-          const info = buildCharacterSystemPrompt(slug, { refreshMicro: true });
-          callDeepSeekAPI([
-            { role: 'system', content: info.system },
-            { role: 'user', content: text },
-          ], 0.85, 200).then(async (reply) => {
-            if (!reply) reply = '嗯嗯知道了[害羞]';            // 3. 语音合成
-            const outPath = path.join(tmpDir, `vm_out_${Date.now()}.wav`);
-            const { execFile: ef2 } = require('child_process');
-            const cleanReply = cleanTextForTTS((reply||'').replace(/^\[?语音\]?\s*[:：]?\s*/g, '')) || reply;
-            const instruct = getEmotionInstruct(cleanReply);
-            const synthArgs = [
-              path.join(__dirname, '..', '.claude/skills/echo', 'tools', 'voice_clone.py'),
-              'synthesize', slug, cleanReply, outPath,
-            ];
-            if (instruct) synthArgs.push('--instruct', instruct);
-            ef2(PYTHON_TTS, synthArgs, { timeout: 60000 }, (err2, stdout2) => {
-              let replyAudio = null;
-              if (!err2 && stdout2.includes('SYNTH_OK')) {
-                const data = fs.readFileSync(outPath);
-                replyAudio = data.toString('base64');
+
+          updateEmotion(slug, text);
+          const updatedSt = getEmotionState(slug);
+          wsBroadcast(slug, { type: 'mood', mood: updatedSt.current, intensity: updatedSt.intensity, warmth: updatedSt.warmth });
+
+          const info = fast
+            ? buildFastVoiceCallSystemPrompt(slug, text)
+            : buildCharacterSystemPrompt(slug, { refreshMicro: true, userMessage: text });
+          const messages = [{ role: 'system', content: info.system }];
+          if (Array.isArray(history)) {
+            history.slice(-10).forEach(h => {
+              if (h.role === 'user' || h.role === 'assistant') {
+                messages.push({ role: h.role, content: h.content });
               }
-              try { fs.unlinkSync(outPath); } catch (e) {}
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ text, reply, replyAudio }));
-              const state = getCharState(slug);
-                const msgs = loadCharacterMessages(slug);
-                msgs.push({ role: 'user', content: `[语音] ${text}`, timestamp: Date.now() });
-                msgs.push({ role: 'assistant', content: reply, timestamp: Date.now(), isVoice: true });
-                saveCharacterMessages(slug, msgs);
-              onUserReplied(slug);
             });
+          }
+          if (fast) {
+            messages.push({
+              role: 'system',
+              content: '当前是实时语音电话。请像真人电话一样秒回，只回1句，最多24个中文字。不要解释，不要长篇，不要客服腔。保留小鱼的人设、亲密感和当前情绪。',
+            });
+          }
+          messages.push({ role: 'user', content: text });
+
+          const usedVoiceGraph = Boolean(replyRuntime && REPLY_GRAPH_MODE === 'main');
+          const voiceReplyPromise = usedVoiceGraph
+            ? runMainReplyGraph({
+              requestId: voiceRequestId,
+              slug,
+              source: 'voice',
+              userMessage: text,
+              history: Array.isArray(history) ? history : [],
+              emotion: updatedSt,
+              fast: Boolean(fast),
+            }).then(result => result?.finalReply || naturalVoiceFallback())
+            : callDeepSeekAPI(messages, 0.85, getVoiceReplyTokenLimit(fast), fast ? VOICE_LLM_PROVIDER : null);
+
+          voiceReplyPromise.then(async (reply) => {
+            const llmDoneAt = Date.now();
+            if (!reply) reply = naturalVoiceFallback();
+            const rawVoiceReply = reply;
+            reply = compactVoiceReply(reply, fast);
+            reply = enforceMemoryEvidenceReply(slug, text, reply).reply;
+            updateLanguageStyleRuntime(slug, reply);
+            if (!usedVoiceGraph) {
+              queueShadowComparison({
+                requestId: voiceRequestId,
+                slug,
+                source: 'voice',
+                userMessage: text,
+                history: Array.isArray(history) ? history : [],
+                emotion: updatedSt,
+                rawReply: rawVoiceReply,
+                legacyReply: reply,
+              });
+            }
+            const cleanReply = cleanTextForTTS((reply || '').replace(/^\[?语音\]?\s*[:：]?\s*/g, '')) || reply;
+            const voicePlan = fast ? buildFastVoicePerformance(cleanReply, slug) : buildVoicePerformance(cleanReply, slug);
+            const cloneOutPath = path.join(tmpDir, `vm_out_${Date.now()}.wav`);
+            const edgeOutPath = path.join(tmpDir, `vm_out_${Date.now()}.mp3`);
+            const voiceMsgDir = path.join(ECHOES_DIR_ROOT, slug, 'data', 'voice_msgs');
+            if (!fs.existsSync(voiceMsgDir)) fs.mkdirSync(voiceMsgDir, { recursive: true });
+
+            function persistAndRespond(audioFile, fallbackMimeType, voiceError, spokenTextOverride, voiceStatusOverride) {
+              const ttsDoneAt = Date.now();
+              const assistantContent = spokenTextOverride || reply;
+              let replyAudio = null;
+              let replyVoiceFile = null;
+              let replyMimeType = fallbackMimeType || null;
+              if (audioFile && fs.existsSync(audioFile)) {
+                const ext = path.extname(audioFile).replace('.', '') || getAudioFileExtension(replyMimeType);
+                replyVoiceFile = `v_${Date.now()}.${ext}`;
+                const finalPath = path.join(voiceMsgDir, replyVoiceFile);
+                fs.copyFileSync(audioFile, finalPath);
+                const data = fs.readFileSync(finalPath);
+                replyAudio = data.toString('base64');
+                replyMimeType = getAudioContentType(replyVoiceFile);
+              }
+              try { fs.unlinkSync(cloneOutPath); } catch (e) {}
+              try { fs.unlinkSync(edgeOutPath); } catch (e) {}
+
+              const now = Date.now();
+              const msgs = loadCharacterMessages(slug);
+              msgs.push({ role: 'user', content: `[语音] ${text}`, timestamp: now });
+              msgs.push({
+                role: 'assistant',
+                content: assistantContent,
+                timestamp: Date.now(),
+                isVoice: !!replyVoiceFile,
+                voiceFile: replyVoiceFile || undefined,
+              });
+              saveCharacterMessages(slug, msgs);
+              onUserReplied(slug);
+
+              const state = getCharState(slug);
+              state.conversationBuffer.push({ role: 'user', content: text });
+              state.conversationBuffer.push({ role: 'assistant', content: assistantContent });
+              state.userMessageCount++;
+              if (state.userMessageCount % MEMORY_EXTRACT_INTERVAL === 0 && !state.isExtracting) {
+                state.isExtracting = true;
+                memoryExtractor.processConversation(state.conversationBuffer, {
+                  exesDir: path.join(ECHOES_DIR_ROOT, slug), forceExtract: false,
+                }).then(r => {
+                  state.isExtracting = false;
+                  r?.has_new_info
+                    ? console.log(`[记忆][${slug}] 语音回合已更新 v${r.version}`)
+                    : console.log(`[记忆][${slug}] 语音回合无需更新`);
+                }).catch(err => {
+                  state.isExtracting = false;
+                  console.warn(`[记忆][${slug}] 语音回合提取失败:`, err.message);
+                });
+              }
+
+              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({
+                text,
+                reply,
+                spokenText: spokenTextOverride || reply,
+                replyAudio,
+                replyVoiceFile,
+                replyAudioUrl: replyVoiceFile ? `/api/characters/${slug}/voice-msg/${replyVoiceFile}` : null,
+                replyMimeType,
+                mood: updatedSt.current,
+                emotionIntensity: updatedSt.intensity,
+                voiceStatus: voiceStatusOverride || (replyVoiceFile ? 'clone_ready' : (voiceError ? 'clone_unavailable' : 'text_only')),
+                voiceError: voiceError ? String(voiceError.message || voiceError) : undefined,
+                asr: { noSpeechProb, avgLogprob, text, inputAudioFile, inputAudioUrl, clientMeta },
+                latency: {
+                  asrMs: asrDoneAt - startedAt,
+                  llmMs: llmDoneAt - asrDoneAt,
+                  ttsMs: ttsDoneAt - llmDoneAt,
+                  totalMs: ttsDoneAt - startedAt,
+                },
+              }));
+            }
+
+            const instruct = getEmotionInstruct(cleanReply, slug);
+            const useCloneVoice = voiceMode === 'clone' || voiceMode === 'cosyvoice' || (!fast && voiceMode !== 'edge');
+            if (fast && voiceMode === 'cache') {
+              const cached = readVoiceCacheAudio(slug, chooseVoiceCacheItem(slug, cleanReply, updatedSt.current));
+              if (cached) {
+                persistAndRespond(cached.path, cached.mimeType, null, cached.item.text, 'cache_ready');
+                return;
+              }
+            }
+            if (!useCloneVoice) {
+              synthesizeEdgeTTSFile(voicePlan.text, edgeOutPath, null, (edgeErr) => {
+                if (edgeErr) {
+                  console.warn('[voice-message] fast TTS failed:', edgeErr.message);
+                  synthesizeManagedCloneAudio({
+                    slug,
+                    text: voicePlan.text,
+                    outputPath: cloneOutPath,
+                    instruct: voicePlan.instruct || instruct,
+                    preferredProvider: requestedVoiceProvider,
+                    fast: true,
+                    timeoutMs: 10000,
+                  }, (cloneErr, managedResult) => {
+                    if (!cloneErr && fs.existsSync(cloneOutPath)) {
+                      const status = managedResult?.providerId === 'cosyvoice' ? 'cosyvoice_fallback_ready' : 'clone_fallback_ready';
+                      persistAndRespond(cloneOutPath, 'audio/wav', edgeErr, voicePlan.text, status);
+                      return;
+                    }
+                    console.warn('[voice-message] fast clone fallback failed:', cloneErr?.message || cloneErr);
+                    const cached = readVoiceCacheAudio(slug, chooseVoiceCacheItem(slug, cleanReply, updatedSt.current));
+                    if (cached) {
+                      persistAndRespond(cached.path, cached.mimeType, cloneErr || edgeErr, cached.item.text, 'cache_fallback_ready');
+                      return;
+                    }
+                    persistAndRespond(null, null, cloneErr || edgeErr);
+                  });
+                  return;
+                }
+                persistAndRespond(edgeOutPath, 'audio/mpeg', null, voicePlan.text, 'dynamic_ready');
+              }, true);
+              return;
+            }
+            synthesizeManagedCloneAudio({
+              slug,
+              text: voicePlan.text,
+              outputPath: cloneOutPath,
+              instruct: voicePlan.instruct || instruct,
+              preferredProvider: requestedVoiceProvider,
+              fast,
+              timeoutMs: fast ? 45000 : 180000,
+            }, (workerErr, managedResult) => {
+              if (!workerErr && fs.existsSync(cloneOutPath)) {
+                const status = managedResult?.providerId === 'cosyvoice' ? 'cosyvoice_ready' : 'clone_ready';
+                persistAndRespond(cloneOutPath, 'audio/wav', null, voicePlan.text, status);
+                return;
+              }
+              console.warn('[voice-message] clone worker failed:', workerErr?.message || workerErr);
+              if (voiceMode === 'clone') {
+                const cached = readVoiceCacheAudio(slug, chooseVoiceCacheItem(slug, cleanReply, updatedSt.current));
+                if (cached) {
+                  persistAndRespond(cached.path, cached.mimeType, workerErr, cached.item.text, 'cache_fallback_ready');
+                  return;
+                }
+                persistAndRespond(null, null, workerErr);
+                return;
+              }
+              synthesizeEdgeTTSFile(voicePlan.text, edgeOutPath, null, (edgeErr) => {
+                if (edgeErr) {
+                  console.warn('[voice-message] TTS fallback failed:', edgeErr.message);
+                  persistAndRespond(null, null, edgeErr);
+                  return;
+                }
+                persistAndRespond(edgeOutPath, 'audio/mpeg');
+              });
+            });
+            return;
           }).catch(e => {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ error: e.message }));
           });
         });
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -2877,10 +6573,10 @@ const server = http.createServer(async (req, res) => {
     // POST /api/characters/:slug/location
     if (action === 'location' && !subaction && req.method === 'POST') {
       const { city } = bodyCache;
-      if (!city) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '缺少 city' })); return; }
+      if (!city) { res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: '缺少 city' })); return; }
       saveLocation(slug, city);
       console.log(`[位置][${slug}] 手动设置 → ${city}`);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ success: true, city }));
       return;
     }
@@ -2889,7 +6585,7 @@ const server = http.createServer(async (req, res) => {
     if (action === 'memory' && subaction === 'extract' && req.method === 'POST') {
       const state = getCharState(slug);
       if (state.isExtracting) {
-        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: '正在提取中' }));
         return;
       }
@@ -2900,11 +6596,11 @@ const server = http.createServer(async (req, res) => {
           forceExtract: !!bodyCache.forceExtract,
         });
         state.isExtracting = false;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(result));
       } catch (err) {
         state.isExtracting = false;
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err.message }));
       }
       return;
@@ -2913,7 +6609,7 @@ const server = http.createServer(async (req, res) => {
     // GET /api/characters/:slug/memory/history
     if (action === 'memory' && subaction === 'history') {
       const state = getCharState(slug);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         total_messages: state.userMessageCount,
         extraction_count: Math.floor(state.userMessageCount / MEMORY_EXTRACT_INTERVAL),
@@ -2927,7 +6623,7 @@ const server = http.createServer(async (req, res) => {
     // POST /api/characters/:slug/memory/reset-buffer
     if (action === 'memory' && subaction === 'reset-buffer' && req.method === 'POST') {
       getCharState(slug).conversationBuffer = [];
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ success: true }));
       return;
     }
@@ -2935,7 +6631,7 @@ const server = http.createServer(async (req, res) => {
     // GET /api/characters/:slug/conversation-state
     if (action === 'conversation-state' && !subaction && req.method === 'GET') {
       const state = getCharState(slug);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         state: state.conversationState,
         pausedAt: state.conversationPausedAt,
@@ -2957,10 +6653,10 @@ const server = http.createServer(async (req, res) => {
         meta.updated_at = new Date().toISOString().slice(0, 10);
         fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
         console.log(`[导入][${slug}] ✅ 人设已更新`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true, length: content.length }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -3056,10 +6752,10 @@ const server = http.createServer(async (req, res) => {
         if (task) { task.status = 'done'; task.progress = 100; task.message = `导入完成，共 ${imported.length} 条`; }
 
         console.log(`[导入][${slug}] ✅ ${imported.length} 条 → imported_history.json`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true, count: imported.length, total: merged.length, taskId }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -3070,10 +6766,10 @@ const server = http.createServer(async (req, res) => {
       const file = path.join(ECHOES_DIR_ROOT, slug, 'data', 'imported_history.json');
       try {
         const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : [];
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ messages: data, count: data.length }));
       } catch (e) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ messages: [], count: 0 }));
       }
       return;
@@ -3086,10 +6782,10 @@ const server = http.createServer(async (req, res) => {
         if (!image) throw new Error('缺少 image');
         fs.writeFileSync(path.join(ECHOES_DIR_ROOT, slug, 'avatar.jpg'), Buffer.from(image, 'base64'));
         console.log(`[导入][${slug}] ✅ 头像已更新`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -3110,7 +6806,7 @@ const server = http.createServer(async (req, res) => {
           });
         }
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ stickers }));
       return;
     }
@@ -3131,10 +6827,10 @@ const server = http.createServer(async (req, res) => {
           count++;
         }
         console.log(`[表情][${slug}] ✅ 导入 ${count} 个表情`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true, count }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
@@ -3154,7 +6850,7 @@ const server = http.createServer(async (req, res) => {
           } catch (e) {}
         }
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ voices }));
       return;
     }
@@ -3179,16 +6875,16 @@ const server = http.createServer(async (req, res) => {
         };
         fs.writeFileSync(path.join(voiceDir, voiceId + '.json'), JSON.stringify(meta, null, 2), 'utf-8');
         console.log(`[语音][${slug}] ✅ 导入: "${meta.name}" (关键词: ${meta.keywords.join(', ')})`);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: true, voice: meta }));
       } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
     }
 
-    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: '未知的角色 API' }));
     return;
   }
@@ -3206,7 +6902,56 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/call') {
+    const callFile = path.join(BASE_DIR, 'call-app.html');
+    const data = readFile(callFile);
+    if (data) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+      res.end(data);
+    } else {
+      res.writeHead(404); res.end('call-app.html not found');
+    }
+    return;
+  }
+
+  if (pathname === '/asr-test') {
+    const asrTestFile = path.join(BASE_DIR, 'asr-test.html');
+    const data = readFile(asrTestFile);
+    if (data) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
+      res.end(data);
+    } else {
+      res.writeHead(404); res.end('asr-test.html not found');
+    }
+    return;
+  }
+
   // ---- Static files ----
+  if (pathname.startsWith('/assets/')) {
+    const rel = decodeURIComponent(pathname.replace(/^\/assets\//, ''));
+    if (rel.includes('..') || path.isAbsolute(rel)) {
+      res.writeHead(400);
+      res.end('bad asset path');
+      return;
+    }
+    const assetPath = path.join(__dirname, '..', 'assets', rel);
+    const data = readFile(assetPath);
+    if (data) {
+      const ext = path.extname(assetPath).toLowerCase();
+      const type = MIME[ext]
+        || (ext === '.webp' ? 'image/webp' : 'application/octet-stream');
+      const cacheControl = ext === '.css' || ext === '.js'
+        ? 'no-cache, no-store, must-revalidate'
+        : 'max-age=3600';
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cacheControl });
+      res.end(data);
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+    return;
+  }
+
   if (pathname === '/' || pathname === '/index.html') {
     const data = readFile(FILES.html);
     if (data) {
@@ -3214,7 +6959,7 @@ const server = http.createServer(async (req, res) => {
       res.end(data);
     } else {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<h1>Echo Chat Server</h1>');
+      res.end('<h1>灵犀 Chat Server</h1>');
     }
     return;
   }
@@ -3223,7 +6968,7 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/avatar/user') {
     const data = readFile(FILES.userAvatar) || readFile(FILES.avatarUser);
     if (data) {
-      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=3600' });
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache, no-store, must-revalidate' });
       res.end(data);
     } else { res.writeHead(404); res.end(); }
     return;
@@ -3248,11 +6993,16 @@ const server = http.createServer(async (req, res) => {
   // ---- TTS ----
   if (pathname === '/api/tts' && req.method === 'POST') {
     try {
-      const { text, voice, slug: ttsSlug } = bodyCache;
+      const { text, voice, slug: ttsSlug, voiceMode } = bodyCache;
       if (!text) throw new Error('缺少 text 参数');
+      const requestedCloneProvider = String(
+        bodyCache.ttsProvider || (voiceMode === 'cosyvoice' ? 'cosyvoice' : CLONE_TTS_PROVIDER)
+      ).trim().toLowerCase();
+      const strictCloneVoice = voiceMode === 'clone' || voiceMode === 'cosyvoice';
 
       // TTS 前剥掉 AI 可能学的"语音"前缀
       const ttsText = cleanTextForTTS(text.replace(/^\[?语音\]?\s*[:：]?\s*/g, '')) || text;
+      const voicePlan = buildVoicePerformance(ttsText, ttsSlug);
 
       // 1. 优先匹配预录语音包
       if (ttsSlug) {
@@ -3268,40 +7018,101 @@ const server = http.createServer(async (req, res) => {
       if (ttsSlug) {
         const voiceModelPath = path.join(ECHOES_DIR_ROOT, ttsSlug, 'data', 'voice_model', 'reference.wav');
         if (fs.existsSync(voiceModelPath)) {
-          const { execFile } = require('child_process');
           const os = require('os');
           const outPath = path.join(os.tmpdir(), 'tts_clone_' + Date.now() + '.wav');
-          const instruct = getEmotionInstruct(ttsText);
-          const synthArgs = [
-            path.join(__dirname, '..', '.claude/skills/echo', 'tools', 'voice_clone.py'),
-            'synthesize', ttsSlug, ttsText, outPath,
-          ];
-          if (instruct) synthArgs.push('--instruct', instruct);
-          execFile(PYTHON_TTS, synthArgs, { timeout: 120000 }, (err, stdout) => {
-            if (!err && stdout.includes('SYNTH_OK')) {
+          const instruct = getEmotionInstruct(ttsText, ttsSlug);
+          const useCosyVoice = requestedCloneProvider === 'cosyvoice' && ttsSlug === 'guabao';
+          const finish = (err, providerUsed = useCosyVoice ? 'cosyvoice' : 'qwen', voiceMetadata = null) => {
+            if (!err && fs.existsSync(outPath)) {
               try {
                 const audio = readFile(outPath);
                 if (audio && audio.length > 0) {
-                  res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': audio.length, 'Cache-Control': 'no-cache' });
+                  const headers = {
+                    'Content-Type': 'audio/wav',
+                    'Content-Length': audio.length,
+                    'Cache-Control': 'no-cache',
+                    'X-TTS-Provider': providerUsed,
+                    'X-TTS-Mood': voiceMetadata?.mood || voicePlan.mood || 'gentle',
+                  };
+                  if (Number.isFinite(Number(voiceMetadata?.speed))) headers['X-TTS-Speed'] = String(voiceMetadata.speed);
+                  if (voiceMetadata?.reference) headers['X-TTS-Reference'] = path.basename(String(voiceMetadata.reference));
+                  if (Number.isFinite(Number(voiceMetadata?.breathCount))) {
+                    headers['X-TTS-Breath-Count'] = String(voiceMetadata.breathCount);
+                  }
+                  if (Number.isFinite(Number(voiceMetadata?.prosody?.target_syllables_per_second))) {
+                    headers['X-TTS-Target-Syllables-Per-Second'] = String(voiceMetadata.prosody.target_syllables_per_second);
+                  }
+                  if (voiceMetadata?.prosody?.fingerprint_version) {
+                    headers['X-TTS-Prosody-Fingerprint'] = String(voiceMetadata.prosody.fingerprint_version);
+                  }
+                  if (voiceMetadata?.prosody?.rate_source) {
+                    headers['X-TTS-Prosody-Rate-Source'] = String(voiceMetadata.prosody.rate_source);
+                  }
+                  if (voiceMetadata?.prosody?.text_length_bucket) {
+                    headers['X-TTS-Text-Length-Bucket'] = String(voiceMetadata.prosody.text_length_bucket);
+                  }
+                  if (Number.isFinite(Number(voiceMetadata?.prosody?.emotion_evidence_files))) {
+                    headers['X-TTS-Emotion-Evidence-Files'] = String(voiceMetadata.prosody.emotion_evidence_files);
+                  }
+                  if (Number.isFinite(Number(voiceMetadata?.prosody?.breath_group_units))) {
+                    headers['X-TTS-Breath-Group-Units'] = String(voiceMetadata.prosody.breath_group_units);
+                  }
+                  if (Number.isFinite(Number(voiceMetadata?.validation?.similarity))) {
+                    headers['X-TTS-Text-Similarity'] = String(voiceMetadata.validation.similarity);
+                  }
+                  if (voiceMetadata?.validation?.rawTranscript) {
+                    headers['X-TTS-Transcript'] = encodeURIComponent(voiceMetadata.validation.rawTranscript);
+                  }
+                  res.writeHead(200, headers);
                   res.end(audio);
+                } else if (strictCloneVoice) {
+                  res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+                  res.end(JSON.stringify({ error: 'clone_tts_failed', strictOriginalVoice: true }));
                 } else {
-                  fallbackEdgeTTS(ttsText, voice, res);
+                  fallbackEdgeTTS(voicePlan.text, voice, res);
                 }
-              } catch (e) { fallbackEdgeTTS(ttsText, voice, res); }
+              } catch (e) {
+                if (strictCloneVoice) {
+                  res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+                  res.end(JSON.stringify({ error: 'clone_tts_failed', strictOriginalVoice: true }));
+                } else {
+                  fallbackEdgeTTS(voicePlan.text, voice, res);
+                }
+              }
             } else {
-              // 克隆失败，回退 edge-tts
-              fallbackEdgeTTS(ttsText, voice, res);
+              if (strictCloneVoice) {
+                res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ error: 'clone_tts_failed', strictOriginalVoice: true }));
+              } else {
+                // 克隆失败，回退 edge-tts
+                fallbackEdgeTTS(voicePlan.text, voice, res);
+              }
             }
             try { fs.unlinkSync(outPath); } catch (e) {}
-          });
+          };
+          synthesizeManagedCloneAudio({
+            slug: ttsSlug,
+            text: voicePlan.text,
+            outputPath: outPath,
+            instruct: voicePlan.instruct || instruct,
+            preferredProvider: requestedCloneProvider,
+            fast: false,
+            timeoutMs: 180000,
+          }, (err, managedResult) => finish(err, managedResult?.providerId, managedResult));
           return;
         }
       }
 
-      fallbackEdgeTTS(ttsText, voice, res);
+      if (strictCloneVoice) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'voice_model_not_trained', strictOriginalVoice: true }));
+        return;
+      }
+
+      fallbackEdgeTTS(voicePlan.text, voice, res);
       return;
     } catch (e) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: e.message }));
     }
     return;
@@ -3334,7 +7145,7 @@ function fallbackEdgeTTS(text, voice, res) {
 
   fs.writeFileSync(scriptFile, pyCode, 'utf-8');
   execFile(PYTHON_TTS, [scriptFile, cleanText, voiceName, voiceStyle.rate, voiceStyle.pitch, audioFile],
-    { timeout: 30000, windowsHide: true }, (err, stdout) => {
+    { timeout: 30000, windowsHide: true, env: PYTHON_ENV }, (err, stdout) => {
     try { fs.unlinkSync(scriptFile); } catch (e) {}
     const out = (stdout || '').trim();
     if (err || out.includes('TTS_ERR')) {
@@ -3353,10 +7164,10 @@ function fallbackEdgeTTS(text, voice, res) {
       const fbFile = path.join(os.tmpdir(), 'tts_fb_' + Date.now() + '.py');
       fs.writeFileSync(fbFile, fbCode, 'utf-8');
       execFile(PYTHON_TTS, [fbFile, cleanText, voiceName, audioFile],
-        { timeout: 30000, windowsHide: true }, (err2, stdout2) => {
+        { timeout: 30000, windowsHide: true, env: PYTHON_ENV }, (err2, stdout2) => {
         try { fs.unlinkSync(fbFile); } catch (e) {}
         if (err2 || (stdout2 || '').includes('TTS_ERR')) {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: 'TTS failed' }));
           return;
         }
@@ -3374,7 +7185,7 @@ function fallbackEdgeTTS(text, voice, res) {
       res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': audio.length, 'Cache-Control': 'no-cache' });
       res.end(audio);
     } else {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'no audio' }));
     }
   }
@@ -3383,9 +7194,9 @@ function fallbackEdgeTTS(text, voice, res) {
   // ---- TTS 语音列表 ----
   if (pathname === '/api/tts/voices') {
     const { execFile } = require('child_process');
-    execFile(PYTHON_TTS, ['-m', 'edge_tts', '--list-voices'], { timeout: 10000 }, (err, stdout) => {
+    execFile(PYTHON_TTS, ['-m', 'edge_tts', '--list-voices'], { timeout: 10000, env: PYTHON_ENV }, (err, stdout) => {
       if (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: '获取失败' }));
         return;
       }
@@ -3393,7 +7204,7 @@ function fallbackEdgeTTS(text, voice, res) {
         const parts = l.trim().split(/\s+/);
         return { name: parts[0], gender: parts[1] || '未知' };
       });
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ voices }));
     });
     return;
@@ -3401,6 +7212,38 @@ function fallbackEdgeTTS(text, voice, res) {
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('未找到');
+});
+// WebSocket 升级
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname.startsWith('/ws')) {
+    const slug = url.searchParams.get('slug') || 'xiaoyu';
+    const crypto = require('crypto');
+    const key = req.headers['sec-websocket-key'];
+    const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+    const ws = {
+      send: (data) => {
+        const buf = Buffer.from(data);
+        const len = buf.length;
+        const frame = Buffer.alloc(2 + (len < 126 ? 0 : 2) + len);
+        frame[0] = 0x81; // text frame
+        if (len < 126) { frame[1] = len; buf.copy(frame, 2); }
+        else { frame[1] = 126; frame.writeUInt16BE(len, 2); buf.copy(frame, 4); }
+        try { socket.write(frame); } catch(e) {}
+      },
+      close: () => { try { socket.end(); } catch(e) {} },
+    };
+    if (!wsClients[slug]) wsClients[slug] = new Set();
+    wsClients[slug].add(ws);
+    socket.on('close', () => { wsClients[slug]?.delete(ws); });
+    socket.on('error', () => { wsClients[slug]?.delete(ws); });
+    // 发送当前状态
+    const st = getEmotionState(slug);
+    ws.send(JSON.stringify({ type: 'state', mood: st.current, intensity: st.intensity, warmth: st.warmth, schedule: getScheduleStatus(slug).status }));
+  } else {
+    socket.destroy();
+  }
 });
 
 server.listen(PORT, async () => {
@@ -3416,6 +7259,8 @@ server.listen(PORT, async () => {
     for (const slug of charDirs) {
       const metaPath = path.join(ECHOES_DIR_ROOT, slug, 'meta.json');
       if (!fs.existsSync(metaPath)) continue;
+      const eventPolicy = readCharacterMeta(slug).event_policy || {};
+      if (eventPolicy.mode === 'grounded_low_frequency') continue;
       const existing = getDailyTimeline(slug);
       if (!existing) {
         console.log(`[时间线][${slug}] 今日时间线缺失，正在生成...`);
@@ -3456,6 +7301,39 @@ server.listen(PORT, async () => {
     }
   }, 30 * 60 * 1000);
 
+  // 启动时扫描待回复队列（角色已在线时补回）
+  try {
+    const charDirs2 = fs.readdirSync(ECHOES_DIR_ROOT);
+    for (const slug of charDirs2) {
+      const q = loadPendingQueue(slug);
+      if (q.length > 0) {
+        const schedule = getScheduleStatus(slug);
+        if (schedule.status !== 'sleeping' && schedule.status !== 'nap') {
+          console.log(`[待回][${slug}] 🔄 启动时发现 ${q.length} 条待回，正在补回...`);
+          processPendingQueue(slug).then(n => n.length > 0 && console.log(`[待回][${slug}] ✅ 启动补回完成`));
+        } else {
+          console.log(`[待回][${slug}] ⏳ ${q.length} 条待回（当前 ${schedule.status}，等在线后补回）`);
+        }
+      }
+    }
+  } catch (e) {}
+
+  // 每 10 分钟检查待回复队列
+  setInterval(() => {
+    try {
+      const chars = fs.readdirSync(ECHOES_DIR_ROOT);
+      for (const slug of chars) {
+        const q = loadPendingQueue(slug);
+        if (q.length === 0) continue;
+        const schedule = getScheduleStatus(slug);
+        if (schedule.status !== 'sleeping' && schedule.status !== 'nap') {
+          console.log(`[待回][${slug}] ⏰ 定时发现 ${q.length} 条待回`);
+          processPendingQueue(slug).catch(() => {});
+        }
+      }
+    } catch (e) {}
+  }, 10 * 60 * 1000);
+
   // 每天午夜刷新生活引擎 + 压缩上下文
   const now = new Date();
   const msToMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime();
@@ -3488,7 +7366,7 @@ server.listen(PORT, async () => {
   console.log(`
   ╔══════════════════════════════════════════╗
   ║                                          ║
-  ║   💕 Echo Chat v2                       ║
+  ║   💕 灵犀 Chat v2                       ║
   ║                                          ║
   ║   http://localhost:${PORT}                  ║
   ║                                          ║

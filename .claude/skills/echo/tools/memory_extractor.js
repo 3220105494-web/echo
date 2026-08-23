@@ -20,7 +20,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ========== 配置 ==========
-const DEEPSEEK_API_KEY = 'sk-502150ff75be4ea5a98bc4f607028963';
+const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || '';
 const DEEPSEEK_MODEL = 'deepseek-chat';
 
 const MIN_MESSAGES_FOR_EXTRACTION = 4;
@@ -223,6 +223,8 @@ function checkMemoryDecay(exesDir) {
 async function extractNewMemories(conversation, existingMemories, existingPersona, options = {}) {
   const recentMessages = conversation.slice(-MAX_MESSAGES_FOR_EXTRACTION);
   const userMessages = recentMessages.filter(m => m.role === 'user');
+  const userName = options.userName || '宝宝';
+  const charName = options.charName || '她';
 
   if (userMessages.length < MIN_MESSAGES_FOR_EXTRACTION) {
     return null;

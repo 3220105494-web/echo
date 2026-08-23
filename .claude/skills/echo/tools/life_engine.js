@@ -1,3 +1,6 @@
+const fs = require('fs');
+const path = require('path');
+
 /**
  * 生活引擎 v2
  * ===============
@@ -511,6 +514,261 @@ function addRightNowEvent(eventText) {
   console.log(`[LifeEngine] 新增此刻事件: ${eventText}`);
 }
 
+function stableHash(text) {
+  let hash = 2166136261;
+  for (const char of String(text || '')) {
+    hash ^= char.codePointAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function localDateKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function localDayOrdinal(date) {
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+}
+
+function rotatingPick(items, dayOrdinal, key, extraOffset = 0) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const offset = stableHash(key) % items.length;
+  const index = ((dayOrdinal + offset + extraOffset) % items.length + items.length) % items.length;
+  return items[index];
+}
+
+function selectCharacterEventSeed(profile, slug, dayOrdinal, timeSlot) {
+  const candidates = (profile.event_seeds || []).filter(event => {
+    const windows = Array.isArray(event.windows) ? event.windows : [];
+    if (windows.length > 0 && !windows.includes(timeSlot)) return false;
+    const everyNDays = Math.max(2, Number(event.every_n_days || 7));
+    const offset = stableHash(`${slug}:${event.id || event.text}`) % everyNDays;
+    return (dayOrdinal + offset) % everyNDays === 0;
+  });
+  if (candidates.length === 0) return null;
+  const selected = rotatingPick(candidates, dayOrdinal, `${slug}:${timeSlot}:event-seed`);
+  if (!selected) return null;
+  return {
+    id: selected.id || '',
+    text: selected.text || '',
+    mood: selected.mood || 'calm',
+    source: selected.source || '角色生活资料',
+    confidence: 'grounded_low_frequency_simulation',
+  };
+}
+
+function parseClockMinutes(value) {
+  const match = String(value || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+function isMinuteInWindow(current, start, end) {
+  if (start === null || end === null) return false;
+  if (start <= end) return current >= start && current < end;
+  return current >= start || current < end;
+}
+
+function isMinuteInAfterWindow(current, end, afterMinutes) {
+  if (!afterMinutes || end === null) return false;
+  const stop = end + afterMinutes;
+  if (stop < 1440) return current >= end && current < stop;
+  return current >= end || current < stop - 1440;
+}
+
+function getCharacterLifeProfilePath(slug) {
+  if (!/^[a-z0-9_-]+$/i.test(String(slug || ''))) return '';
+  return path.join(__dirname, '..', 'echoes', slug, 'knowledge', 'life', 'life-profile.json');
+}
+
+function loadCharacterLifeProfile(slug, options = {}) {
+  const file = options.profilePath || getCharacterLifeProfilePath(slug);
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!profile || profile.enabled === false) return null;
+    return { ...profile, _sourceFile: file };
+  } catch (error) {
+    console.warn(`[LifeEngine] 角色生活配置读取失败 (${slug}): ${error.message}`);
+    return null;
+  }
+}
+
+function routinePhase(routine, currentMinute) {
+  const start = parseClockMinutes(routine.simulation_window?.start);
+  const end = parseClockMinutes(routine.simulation_window?.end);
+  if (isMinuteInWindow(currentMinute, start, end)) {
+    const elapsed = start <= end ? currentMinute - start : (currentMinute - start + 1440) % 1440;
+    const duration = start <= end ? end - start : 1440 - start + end;
+    if (elapsed < Math.min(30, duration / 4)) return 'preparing';
+    if (duration - elapsed <= 20) return 'wrapping';
+    return 'active';
+  }
+  if (isMinuteInAfterWindow(currentMinute, end, Number(routine.after_window_minutes || 0))) {
+    return 'after';
+  }
+  return '';
+}
+
+function buildRoutineInference(routine, phase) {
+  const label = routine.label || routine.id || '固定安排';
+  const texts = routine.phase_text || {};
+  const fallbacks = {
+    preparing: `按近期节律，这个时段可能在准备${label}`,
+    active: `按近期节律，这个时段可能在${label}`,
+    wrapping: `按近期节律，${label}可能快结束了，正在收尾`,
+    after: `按近期节律，可能刚结束${label}，在放松和收尾`,
+  };
+  return texts[phase] || fallbacks[phase] || '';
+}
+
+/**
+ * 读取角色专属的生活配置。配置中的稳定事实可追溯，餐食和此刻活动属于角色模拟。
+ */
+function getCharacterLifeStatus(options = {}) {
+  const slug = String(options.slug || '').trim();
+  const profile = loadCharacterLifeProfile(slug, options);
+  if (!profile) return null;
+
+  const now = options.date ? new Date(options.date) : new Date();
+  if (Number.isNaN(now.getTime())) return null;
+  const explicitHour = Number.isFinite(Number(options.hour)) ? Number(options.hour) : null;
+  const explicitMinute = Number.isFinite(Number(options.minute)) ? Number(options.minute) : null;
+  const hour = explicitHour === null ? now.getHours() : Math.floor(explicitHour);
+  const minute = explicitMinute === null ? now.getMinutes() : Math.floor(explicitMinute);
+  const currentMinute = hour * 60 + minute;
+  const dateKey = localDateKey(now);
+  const dayOrdinal = localDayOrdinal(now);
+  const dayOfWeek = now.getDay() === 0 ? 7 : now.getDay();
+  const timeSlot = getTimeSlot(hour);
+
+  const meals = {};
+  for (const [mealType, items] of Object.entries(profile.meals || {})) {
+    meals[mealType] = rotatingPick(items, dayOrdinal, `${slug}:${mealType}`);
+  }
+
+  const activityPool = profile.activities?.[timeSlot] || [];
+  const activityItem = rotatingPick(activityPool, dayOrdinal, `${slug}:${timeSlot}`) || {};
+  const baseActivity = typeof activityItem === 'string' ? activityItem : activityItem.text || '';
+  let currentActivity = baseActivity;
+  let activityMood = typeof activityItem === 'object' ? activityItem.mood || 'calm' : 'calm';
+  let activityConfidence = 'simulated_daily_rotation';
+
+  const routinesToday = (profile.recurring_routines || []).filter(routine => {
+    const days = routine.days_of_week || [1, 2, 3, 4, 5, 6, 7];
+    return days.includes(dayOfWeek);
+  }).map(routine => ({
+    id: routine.id,
+    label: routine.label,
+    frequency: routine.frequency,
+    sourceWindow: routine.source_window,
+    source: routine.source,
+    phase: routinePhase(routine, currentMinute),
+    mood: routine.mood || 'calm',
+  }));
+
+  const activeRoutine = (profile.recurring_routines || []).find(routine => {
+    const days = routine.days_of_week || [1, 2, 3, 4, 5, 6, 7];
+    return days.includes(dayOfWeek) && routinePhase(routine, currentMinute);
+  });
+  if (activeRoutine) {
+    const phase = routinePhase(activeRoutine, currentMinute);
+    currentActivity = buildRoutineInference(activeRoutine, phase);
+    activityMood = activeRoutine.mood_by_phase?.[phase] || activeRoutine.mood || activityMood;
+    activityConfidence = 'recurring_schedule_inference';
+  }
+
+  const ambientEvent = activeRoutine
+    ? null
+    : selectCharacterEventSeed(profile, slug, dayOrdinal, timeSlot);
+
+  const stableFacts = (profile.stable_facts || []).map(item => (
+    typeof item === 'string' ? { text: item, source: '配置文件' } : item
+  ));
+
+  return {
+    slug,
+    profileVersion: profile.version || 'v1',
+    date: dateKey,
+    dayOfWeek,
+    timeSlot,
+    hour,
+    minute,
+    stableFacts,
+    routinesToday,
+    meals,
+    currentActivity,
+    activityMood,
+    activityConfidence,
+    creatorTopics: profile.creator_topics || [],
+    publicSignals: profile.public_signals || [],
+    currentPhase: profile.current_phase || null,
+    contentRhythm: profile.content_rhythm || null,
+    ambientEvent,
+    evidenceSources: profile.evidence_sources || [],
+    boundaries: profile.boundaries || {},
+    sourceFile: profile._sourceFile,
+  };
+}
+
+function buildCharacterLifeContext(options = {}) {
+  const status = getCharacterLifeStatus(options);
+  if (!status) return { status: null, context: '' };
+
+  const factText = status.stableFacts.map(item => `- ${item.text}（来源：${item.source || '已记录资料'}）`).join('\n');
+  const routineText = status.routinesToday.map(item => {
+    const phase = item.phase ? `；当前阶段推测：${item.phase}` : '';
+    return `- ${item.label}：${item.frequency || '规律安排'}，${item.sourceWindow || '时间未精确确认'}${phase}`;
+  }).join('\n');
+  const mealText = Object.entries(status.meals)
+    .filter(([, value]) => Boolean(value))
+    .map(([key, value]) => `${key}:${value}`)
+    .join('；');
+  const phaseText = status.currentPhase
+    ? `${status.currentPhase.label || '近期生活阶段'}：${status.currentPhase.runtime_guidance || '按已有资料轻微影响聊天状态'}`
+    : '暂无单独阶段信息';
+  const ambientText = status.ambientEvent
+    ? `- ${status.ambientEvent.text}（低频角色模拟；依据：${status.ambientEvent.source}）`
+    : '- 今天不主动添加额外生活事件';
+
+  return {
+    status,
+    context: `【角色生活状态】
+${factText || '- 暂无新增稳定事实'}
+
+【近期规律】
+${routineText || '- 暂无已确认的规律安排'}
+
+【当前阶段】
+${phaseText}
+
+【此刻状态推测】
+${status.currentActivity || '未知'}
+轻微情绪影响：${status.activityMood}
+
+【低频生活事件】
+${ambientText}
+
+【今日角色模拟】
+${mealText || '餐食未设定'}
+
+【使用边界】
+- 规律安排来自用户资料，精确开播、下播和是否正在值班没有实时核验；回复时使用“准备”“可能”“一般会”等自然措辞。
+- 餐食和非固定活动是当天稳定的角色模拟，只用于保持生活连续性，不写入永久事实记忆。
+- 低频生活事件来自公开内容线索，只在当天相关话题中自然带出；没有事件时不要临时补一个。
+- 公开笔记的常见发布时间不能推断为直播时间。
+- 对方问吃什么或在干嘛时，只挑当前相关的一项简短回答；不要朗读整份状态。
+- 没有实时公开状态时，不声称刚看过直播、后台数据或新笔记。`,
+  };
+}
+
 module.exports = {
   getTodayStatus,
   buildLifeContext,
@@ -518,6 +776,9 @@ module.exports = {
   refreshEventPool,
   addEvent,
   addRightNowEvent,
+  loadCharacterLifeProfile,
+  getCharacterLifeStatus,
+  buildCharacterLifeContext,
   EVENTS_POOL,
   RIGHT_NOW_POOL,
 };
